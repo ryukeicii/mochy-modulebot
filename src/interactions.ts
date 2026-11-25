@@ -1,5 +1,6 @@
 // discord's slash commands reach the worker here: the signature check, the "thinking..." and the answer once the command is done
 
+import { autoReplyChoices } from "./autoreply.ts";
 import { helpText } from "./catalog.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { deleteReply, editReply, followUp } from "./discord.ts";
@@ -9,9 +10,11 @@ import { handlePromptComponent } from "./prompt.ts";
 const Ping = 1;
 const Command = 2;
 const Component = 3;
+const Autocomplete = 4;
 const Pong = 1;
 const Answer = 4;
 const ThinkingAnswer = 5;
+const Choices = 8;
 // only the person who ran the command sees this answer, so mistakes don't fill a post with bot chatter
 const OnlyYou = 1 << 6;
 
@@ -27,6 +30,8 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   if (!(await signedByDiscord(request, body, env.PUBLIC_KEY))) return new Response("bad signature", { status: 401 });
   const event = JSON.parse(body) as Interaction;
   if (event.type === Ping) return reply({ type: Pong });
+  // the triggers /autoreply remove suggests while someone types; discord wants them within 3 seconds, and it's one d1 read
+  if (event.type === Autocomplete && event.data?.name === "autoreply") return reply({ type: Choices, data: { choices: await autoReplyChoices(event, env) } });
   const quick = event.type === Command ? Quick[event.data?.name ?? ""] : undefined;
   if (quick) return reply({ type: Answer, data: { content: quick.text, allowed_mentions: { parse: [] }, ...(quick.onlyYou ? { flags: OnlyYou } : {}) } });
   const run = event.type === Command ? Commands[event.data?.name ?? ""] : undefined;

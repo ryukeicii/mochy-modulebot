@@ -8,6 +8,7 @@ import { ChartSize, loadChart, saveChart } from "./chart.ts";
 import { deleteListing, dropPictures, isImage, loadListing, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
 import { readModuleZip } from "./zip.ts";
+import { autoReplyCommand } from "./autoreply.ts";
 
 // mods can change anyone's post: administrator, manage messages or manage threads
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
@@ -27,8 +28,16 @@ export interface Interaction {
   token: string;
   channel_id?: string;
   message?: { id: string };
-  data?: { name?: string; custom_id?: string; options?: Array<{ name: string; value: string | number | boolean }> };
+  data?: { name?: string; custom_id?: string; options?: InteractionOption[] };
   member?: { user: { id: string }; permissions: string; roles?: string[] };
+}
+
+// a subcommand carries its own options; focused marks what someone is typing into for autocomplete
+export interface InteractionOption {
+  name: string;
+  value?: string | number | boolean;
+  focused?: boolean;
+  options?: InteractionOption[];
 }
 
 // done ones go out as a public message in the post; a note is extra for whoever ran it
@@ -57,6 +66,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   icon: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "icon")),
   unpublish,
   setchart: setChart,
+  autoreply: autoReplyCommand,
 };
 
 function option(event: Interaction, name: string): string {

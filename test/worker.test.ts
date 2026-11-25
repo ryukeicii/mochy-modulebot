@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker from "../src/index.ts";
+import type { AutoReply } from "../src/autoreply.ts";
 import { CommandList } from "../src/catalog.ts";
 import type { D1, D1Statement, Env } from "../src/env.ts";
 import { BlobChunkBytes, getBlob, getJson, getText, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
@@ -267,7 +268,7 @@ test("the whole round trip", async () => {
 });
 
 // sends a slash command the way discord does, signed, and waits for the bot's answer
-async function slash(body: Record<string, unknown>, sign = true): Promise<{ status: number; type?: number; answer?: string }> {
+async function slash(body: Record<string, unknown>, sign = true): Promise<{ status: number; type?: number; data?: any; answer?: string }> {
   const text = JSON.stringify({ application_id: "client", token: "t", ...body });
   const timestamp = "1700000000";
   const signature = await crypto.subtle.sign({ name: "Ed25519" }, keys.privateKey, new TextEncoder().encode(timestamp + (sign ? text : "tampered")));
@@ -276,7 +277,8 @@ async function slash(body: Record<string, unknown>, sign = true): Promise<{ stat
   const response = await worker.fetch(new Request("https://feed.test/interactions", { method: "POST", body: text, headers }), env, ctx);
   await Promise.all(pending);
   if (response.status !== 200) return { status: response.status };
-  return { status: 200, type: ((await response.json()) as { type: number }).type, answer: answers.slice(answered).join(" | ") };
+  const reply = (await response.json()) as { type: number; data?: any };
+  return { status: 200, type: reply.type, data: reply.data, answer: answers.slice(answered).join(" | ") };
 }
 
 // what a done command looks like: the private answer, the public message, and the private answer cleared away
@@ -658,4 +660,37 @@ test("prompt buttons publish, update, dismiss and reject outsiders", async () =>
   const dismissed = await click("maker2", "prompt:dismiss:3001:3004", "3001", "7779");
   assert.equal(dismissed.answer, "Dismissed. | private answer cleared");
   assert.equal(deletedMessages.at(-1), "/channels/3001/messages/7779");
+});
+
+test("/autoreply adds, changes, lists and removes, only for people who manage messages", async () => {
+  const pokes: string[] = [];
+  const presence = env.PRESENCE;
+  env.PRESENCE = { idFromName: () => "bot", get: () => ({ fetch: async (url: string) => (pokes.push(url), new Response("{}")) }) };
+  const mod = String(1n << 13n);
+  const autoreply = (sub: string, options: Array<{ name: string; value: string }> = [], permissions = mod) =>
+    slash({ type: 2, channel_id: "elsewhere", data: { name: "autoreply", options: [{ name: sub, type: 1, options }] }, member: { user: { id: "mod" }, permissions } });
+  const add = (trigger: string, reply: string, type: string) =>
+    autoreply("add", [{ name: "trigger", value: trigger }, { name: "reply", value: reply }, { name: "type", value: type }]);
+
+  assert.match((await autoreply("list", [], "0")).answer ?? "", /Only people who can manage messages/);
+  assert.equal((await autoreply("list")).answer, "No auto replies yet. Add one with /autoreply add.");
+  assert.equal((await add("  want ", "same", "exact")).answer, "Done. When someone sends just **want**, I'll answer.");
+  assert.equal((await add("how to install", "open settings\\nthen modules", "anywhere")).answer, "Done. When someone says **how to install** anywhere in a message, I'll answer.");
+  assert.equal((await add("WANT", "me too", "exact")).answer, "Changed. When someone sends just **WANT**, I'll answer with the new reply.");
+  assert.deepEqual(await getJson(env, "autoreplies"), [
+    { trigger: "WANT", reply: "me too", match: "exact", by: "mod" },
+    { trigger: "how to install", reply: "open settings\nthen modules", match: "anywhere", by: "mod" },
+  ]);
+  assert.equal(pokes.length, 3, "every change tells the bot");
+  assert.equal(pokes[0], "https://presence/autoreplies");
+  assert.equal((await autoreply("list")).answer, "**WANT** (exact): me too\n**how to install** (anywhere): open settings then modules");
+
+  const typing = await slash({ type: 4, data: { name: "autoreply", options: [{ name: "remove", type: 1, options: [{ name: "trigger", value: "inst", focused: true }] }] } });
+  assert.equal(typing.type, 8);
+  assert.deepEqual(typing.data.choices, [{ name: "how to install", value: "how to install" }]);
+
+  assert.equal((await autoreply("remove", [{ name: "trigger", value: "nope" }])).answer, "There's no auto reply for **nope**.");
+  assert.equal((await autoreply("remove", [{ name: "trigger", value: "want" }])).answer, "Removed the auto reply for **WANT**.");
+  assert.equal((await getJson<AutoReply[]>(env, "autoreplies"))?.length, 1);
+  env.PRESENCE = presence;
 });

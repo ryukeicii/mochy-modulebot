@@ -10,6 +10,8 @@ export interface CommandInfo {
   takesMessage: boolean;
   // discord's options, for a command that takes something other than a message
   options?: unknown[];
+  // who discord shows it to by default, as a permission bit; server admins can change it in the integration settings
+  permissions?: string;
 }
 
 export const CommandList: CommandInfo[] = [
@@ -98,6 +100,42 @@ export const CommandList: CommandInfo[] = [
       { name: "post", type: 3, required: true, description: "The module's post: its link or id, or clear to empty the spot" },
     ],
   },
+  {
+    name: "autoreply",
+    group: "Auto replies",
+    description: "Auto reply to a word or phrase, remove one, or list them all (mods)",
+    help: "`add` a trigger and what I say back, `remove` one, or `list` them all. The type picks exact (the message is just the trigger) or anywhere (the trigger is somewhere in it). Only people who can manage messages can use it.",
+    takesMessage: false,
+    permissions: String(1 << 13),
+    options: [
+      {
+        name: "add",
+        type: 1,
+        description: "Answer a word or phrase whenever someone writes it",
+        options: [
+          { name: "trigger", type: 3, required: true, max_length: 100, description: "The word or phrase to answer" },
+          { name: "reply", type: 3, required: true, max_length: 2000, description: "What I say back. Write \\n for a new line" },
+          {
+            name: "type",
+            type: 3,
+            required: true,
+            description: "Exact: the message is just the trigger. Anywhere: the trigger is somewhere in it",
+            choices: [
+              { name: "Exact: \"want\" only", value: "exact" },
+              { name: "Anywhere: \"i want this\" too", value: "anywhere" },
+            ],
+          },
+        ],
+      },
+      {
+        name: "remove",
+        type: 1,
+        description: "Stop answering a trigger",
+        options: [{ name: "trigger", type: 3, required: true, autocomplete: true, description: "The trigger to remove" }],
+      },
+      { name: "list", type: 1, description: "Show every auto reply" },
+    ],
+  },
   { name: "whatis", group: "Everything else", description: "What Mochy modules are, and how to make one", help: "links the module guide.", takesMessage: false },
   { name: "src", group: "Everything else", description: "Where this bot's code lives", help: "links this bot's code.", takesMessage: false },
   { name: "help", group: "Everything else", description: "What every command does", help: "shows this list.", takesMessage: false },
@@ -109,6 +147,7 @@ export function commandPayloads() {
     type: 1,
     name: c.name,
     description: c.description,
+    ...(c.permissions ? { default_member_permissions: c.permissions } : {}),
     ...(c.options
       ? { options: c.options }
       : c.takesMessage
