@@ -1,5 +1,6 @@
-// keeps the bot online in discord and watches module forums for new posts and zip uploads so it can offer one-click publish/update buttons
+// keeps the bot online in discord, answers auto replies, and watches module forums for new posts and zip uploads so it can offer one-click publish/update buttons
 
+import { AutoReplier } from "./autoreply.ts";
 import { bot, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
 import { GatewayIntents, looksPromptable, promptForMessage } from "./prompt.ts";
@@ -61,16 +62,19 @@ export class Presence {
   private savedSeq: number | null = null;
   private threads = new Map<string, Thread | null>();
   private prompted = new Set<string>();
+  private replier: AutoReplier;
   private state: ObjectState;
   private env: Env;
 
   constructor(state: ObjectState, env: Env) {
     this.state = state;
     this.env = env;
+    this.replier = new AutoReplier(env);
   }
 
-  // the cron pokes this every 10 minutes, so the bot comes back even if the alarm ever stopped
-  async fetch(): Promise<Response> {
+  // the cron pokes this every 10 minutes, so the bot comes back even if the alarm ever stopped; /autoreply pokes it after a change
+  async fetch(request?: Request): Promise<Response> {
+    if (request && new URL(request.url).pathname === "/autoreplies") this.replier.forget();
     if (!this.socket) await this.connect();
     return new Response(JSON.stringify({ connected: !!this.socket }), { headers: { "Content-Type": "application/json" } });
   }
@@ -189,7 +193,10 @@ export class Presence {
   }
 
   private async onMessage(message: Message & { channel_id: string; guild_id?: string; author: Message["author"] & { bot?: boolean } }): Promise<void> {
-    if (message.guild_id !== this.env.GUILD_ID || !looksPromptable(message)) return;
+    if (message.guild_id !== this.env.GUILD_ID) return;
+    // never bots, the bot's own replies included, or two bots could answer each other forever
+    if (!message.author.bot) await this.replier.answer(message).catch((e) => console.log(`couldn't send auto reply: ${(e as Error).message}`));
+    if (!looksPromptable(message)) return;
     if (this.prompted.has(message.id)) return;
     let thread = this.threads.get(message.channel_id);
     if (thread === undefined) {

@@ -1,8 +1,9 @@
-// the pieces that don't need discord: reading a module zip, the permission maths, and turning a post into a card
+// the pieces that don't need discord: reading a module zip, the permission maths, turning a post into a card, and matching auto replies
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { compileAutoReplies, findAutoReply, type AutoReply } from "../src/autoreply.ts";
 import { canView } from "../src/permissions.ts";
 import { cleanTitle, isPaid, kindOf } from "../src/posts.ts";
 import { readModuleZip } from "../src/zip.ts";
@@ -67,4 +68,18 @@ test("titles lose their bracketed prefixes and paid follows the forum or a tag",
   assert.equal(isPaid([], true), true);
   assert.equal(isPaid(["Paid"], false), true);
   assert.equal(isPaid(["Looks"], false), false);
+});
+
+test("auto replies match whole words, exact ones only the whole message, longest trigger first", () => {
+  const rule = (trigger: string, match: AutoReply["match"]): AutoReply => ({ trigger, reply: trigger, match, by: "mod" });
+  const matchers = compileAutoReplies([rule("want", "exact"), rule("hi", "anywhere"), rule("how to install", "anywhere"), rule("install", "anywhere"), rule("c++", "anywhere")]);
+  const answer = (text: string) => findAutoReply(matchers, text)?.trigger ?? null;
+  assert.equal(answer("want"), "want");
+  assert.equal(answer("  WANT "), "want");
+  assert.equal(answer("i want this"), null);
+  assert.equal(answer("Hi there"), "hi");
+  assert.equal(answer("this"), null, "a trigger inside another word doesn't count");
+  assert.equal(answer("so how to   install it?"), "how to install");
+  assert.equal(answer("install?"), "install");
+  assert.equal(answer("learning c++ now"), "c++", "symbols in a trigger are taken as they are");
 });

@@ -205,3 +205,29 @@ test("live detection prompts for new zips and links, ignores chat and non-author
   assert.equal(posted[2].body.components[0].components[0].custom_id, "prompt:publishlink:3001:3001");
   assert.equal(posted[2].body.components[0].components[1].custom_id, "prompt:publishweb:3001:3001");
 });
+
+test("auto replies answer once per channel, skip bots, and pick up changes when poked", async () => {
+  await putJson(env, "autoreplies", [{ trigger: "want", reply: "same", match: "exact", by: "mod" }]);
+  const fresh = new Presence(state, env);
+  await fresh.fetch();
+  await last().say({ op: 10, d: { heartbeat_interval: 40000 } });
+  await last().say({ op: 0, t: "READY", s: 1, d: { session_id: "s3", resume_gateway_url: "wss://resume.discord.gg" } });
+  const say = (id: string, content: string, bot = false) =>
+    last().say({ op: 0, t: "MESSAGE_CREATE", s: Number(id), d: { id, channel_id: "9999", guild_id: "g", author: { id: bot ? "other-bot" : "fan", username: "fan", bot }, content, attachments: [] } });
+  const before = posted.length;
+
+  await say("50", "i want this");
+  assert.equal(posted.length, before, "an exact trigger ignores a longer message");
+  await say("51", "Want");
+  assert.equal(posted.length, before + 1);
+  assert.deepEqual(posted.at(-1), { path: "/channels/9999/messages", body: { content: "same", allowed_mentions: { parse: [] }, message_reference: { message_id: "51", fail_if_not_exists: false } } });
+  await say("52", "want");
+  assert.equal(posted.length, before + 1, "the same trigger waits before answering that channel again");
+
+  await putJson(env, "autoreplies", [{ trigger: "want", reply: "same", match: "anywhere", by: "mod" }, { trigger: "hello", reply: "hey", match: "anywhere", by: "mod" }]);
+  await fresh.fetch(new Request("https://presence/autoreplies"));
+  await say("53", "hello", true);
+  assert.equal(posted.length, before + 1, "bots never get an answer");
+  await say("54", "well hello there");
+  assert.equal(posted.at(-1)?.body.content, "hey");
+});

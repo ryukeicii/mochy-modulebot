@@ -36,6 +36,7 @@ something's wrong, only you see why.
 | `/banner` | The message's first picture becomes the store page's banner. |
 | `/icon` | The message's first picture becomes the store icon, in place of the zip's own. |
 | `/setchart` | `lvl` 1 to 5 and a published post (its link or id, or `clear`): puts that module at that spot in the store's "Best from community". Only members with a role in `CHART_ROLES`, the server's owner and its admins can use it. |
+| `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 30 seconds, and bots never get an answer. Only people who can manage messages see and use it. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
 | `/help` | Lists every command and what it does, only for whoever asked. |
@@ -59,7 +60,7 @@ answers that it can't see what's in messages, Message Content Intent is off in t
    - **OAuth2:** copy the client id and client secret, and add the redirect `https://<your worker>/callback`.
    - **Invite the bot** to Mochy's Bar with the `bot` and `applications.commands` scopes and *View Channels*, *Read Message
      History*, *Send Messages in Threads* and *Manage Roles*, and make sure it can see every module forum, the paid ones included. Drag the bot's role
-     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`.
+     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`. Auto replies also need *Send Messages* in every channel they should answer in.
 2. **The worker.**
    ```
    npm install
@@ -115,4 +116,4 @@ Every call but `/login`, `/callback`, `/icons/<post>`, `/pictures/...` and `/int
 ## Tests
 
 `npm test` (Node 23 or newer, which runs TypeScript as is). They read a small stand-in module zip, check the permission maths, and run
-the whole worker against a pretend Discord: signing in, the cron, the list, the paid lock, the downloads, the store commands, `/whatis`, `/src` and `/help`; and the online connection against a pretend gateway.
+the whole worker against a pretend Discord: signing in, the cron, the list, the paid lock, the downloads, the store commands, `/autoreply`, `/whatis`, `/src` and `/help`; and the online connection, auto replies included, against a pretend gateway.
