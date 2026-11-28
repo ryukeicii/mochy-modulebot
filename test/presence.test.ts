@@ -206,7 +206,8 @@ test("live detection prompts for new zips and links, ignores chat and non-author
   assert.equal(posted[2].body.components[0].components[1].custom_id, "prompt:publishweb:3001:3001");
 });
 
-test("auto replies answer once per channel, skip bots, and pick up changes when poked", async () => {
+test("auto replies answer once per channel, skip bots, pick at random and pick up changes when poked", async () => {
+  // saved before random replies, with a single reply
   await putJson(env, "autoreplies", [{ trigger: "want", reply: "same", match: "exact", by: "mod" }]);
   const fresh = new Presence(state, env);
   await fresh.fetch();
@@ -224,10 +225,13 @@ test("auto replies answer once per channel, skip bots, and pick up changes when 
   await say("52", "want");
   assert.equal(posted.length, before + 1, "the same trigger waits before answering that channel again");
 
-  await putJson(env, "autoreplies", [{ trigger: "want", reply: "same", match: "anywhere", by: "mod" }, { trigger: "hello", reply: "hey", match: "anywhere", by: "mod" }]);
+  await putJson(env, "autoreplies", [{ trigger: "want", replies: ["same"], match: "anywhere", by: "mod" }, { trigger: "hello", replies: ["hey", "yo"], match: "anywhere", by: "mod" }]);
   await fresh.fetch(new Request("https://presence/autoreplies"));
   await say("53", "hello", true);
   assert.equal(posted.length, before + 1, "bots never get an answer");
+  const random = Math.random;
+  Math.random = () => 0.99;
   await say("54", "well hello there");
-  assert.equal(posted.at(-1)?.body.content, "hey");
+  Math.random = random;
+  assert.equal(posted.at(-1)?.body.content, "yo");
 });

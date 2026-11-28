@@ -1,5 +1,7 @@
 // every slash command the bot has: what discord shows under its name, and the longer line /help gives; npm run register reads it too
 
+import { MaxReplies } from "./autoreply.ts";
+
 export interface CommandInfo {
   name: string;
   group: string;
@@ -10,8 +12,6 @@ export interface CommandInfo {
   takesMessage: boolean;
   // discord's options, for a command that takes something other than a message
   options?: unknown[];
-  // who discord shows it to by default, as a permission bit; server admins can change it in the integration settings
-  permissions?: string;
 }
 
 export const CommandList: CommandInfo[] = [
@@ -103,10 +103,9 @@ export const CommandList: CommandInfo[] = [
   {
     name: "autoreply",
     group: "Auto replies",
-    description: "Auto reply to a word or phrase, remove one, or list them all (mods)",
-    help: "`add` a trigger and what I say back, `remove` one, or `list` them all. The type picks exact (the message is just the trigger) or anywhere (the trigger is somewhere in it). Only people who can manage messages can use it.",
+    description: "Auto reply to a word or phrase, remove one, or list them all (mods and devs)",
+    help: "`add` a trigger and up to 10 replies (I pick one at random), exact or anywhere in a message; `remove` or `list` them. Mods, devs and admins only.",
     takesMessage: false,
-    permissions: String(1 << 13),
     options: [
       {
         name: "add",
@@ -125,6 +124,7 @@ export const CommandList: CommandInfo[] = [
               { name: "Anywhere: \"i want this\" too", value: "anywhere" },
             ],
           },
+          ...Array.from({ length: MaxReplies - 1 }, (_, i) => ({ name: `reply${i + 2}`, type: 3, required: false, max_length: 2000, description: "Another reply. With more than one, I pick one at random" })),
         ],
       },
       {
@@ -147,7 +147,6 @@ export function commandPayloads() {
     type: 1,
     name: c.name,
     description: c.description,
-    ...(c.permissions ? { default_member_permissions: c.permissions } : {}),
     ...(c.options
       ? { options: c.options }
       : c.takesMessage

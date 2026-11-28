@@ -36,7 +36,7 @@ something's wrong, only you see why.
 | `/banner` | The message's first picture becomes the store page's banner. |
 | `/icon` | The message's first picture becomes the store icon, in place of the zip's own. |
 | `/setchart` | `lvl` 1 to 5 and a published post (its link or id, or `clear`): puts that module at that spot in the store's "Best from community". Only members with a role in `CHART_ROLES`, the server's owner and its admins can use it. |
-| `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 30 seconds, and bots never get an answer. Only people who can manage messages see and use it. |
+| `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Fill in `reply2` to `reply10` too and each answer picks one at random. Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 3 seconds, and bots never get an answer. Only members with a role in `CHART_ROLES` (the mods and devs), the server's owner and its admins can use it. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
 | `/help` | Lists every command and what it does, only for whoever asked. |

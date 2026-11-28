@@ -1,25 +1,26 @@
-// auto replies: mods pick a trigger and what the bot says back, and the gateway answers matching messages anywhere in the server
+// auto replies: mods and devs pick a trigger and up to ten things to say back, and the gateway answers matching messages anywhere in the server
 
 import type { Interaction, InteractionOption, Outcome } from "./commands.ts";
 import { botWrite } from "./discord.ts";
 import type { Env } from "./env.ts";
+import { isStaff } from "./permissions.ts";
 import { getJson, putJson } from "./store.ts";
 
 const Key = "autoreplies";
 const MaxRules = 50;
-// one trigger answers once per channel in this window, so someone typing it ten times gets one reply
-const CooldownMs = 30_000;
+export const MaxReplies = 10;
+// just long enough that a burst of the same word gets one reply instead of running into discord's rate limit
+const CooldownMs = 3_000;
 // a reload now and then catches a change the bot missed, at one d1 read every ten minutes at most
 const ReloadMs = 10 * 60 * 1000;
-const ManageMessages = 1n << 13n;
-const Administrator = 1n << 3n;
 
 // exact answers only a message that's just the trigger, anywhere answers it inside any message
 export type Match = "exact" | "anywhere";
 
 export interface AutoReply {
   trigger: string;
-  reply: string;
+  // with more than one, each answer picks one at random
+  replies: string[];
   match: Match;
   by: string;
 }
@@ -29,8 +30,10 @@ interface Matcher {
   pattern: RegExp;
 }
 
+// rules saved before random replies kept a single reply
 export async function loadAutoReplies(env: Env): Promise<AutoReply[]> {
-  return (await getJson<AutoReply[]>(env, Key)) ?? [];
+  const saved = (await getJson<Array<AutoReply & { reply?: string }>>(env, Key)) ?? [];
+  return saved.map(({ reply, ...rule }) => ({ ...rule, replies: rule.replies ?? (reply ? [reply] : []) }));
 }
 
 // longest triggers first, so "how do i install" wins over "install" when a message has both
@@ -74,7 +77,7 @@ export class AutoReplier {
     if (now - (this.lastSent.get(key) ?? 0) < CooldownMs) return;
     this.rememberSent(key, now);
     await botWrite(this.env, "POST", `/channels/${message.channel_id}/messages`, {
-      content: rule.reply,
+      content: rule.replies[Math.floor(Math.random() * rule.replies.length)],
       allowed_mentions: { parse: [] },
       message_reference: { message_id: message.id, fail_if_not_exists: false },
     });
@@ -100,13 +103,15 @@ export class AutoReplier {
   }
 }
 
-// /autoreply add, remove and list, for anyone who can manage messages
+// /autoreply add, remove and list, for the mods, the devs and the server's admins
 export async function autoReplyCommand(event: Interaction, env: Env): Promise<Outcome> {
-  const permissions = BigInt(event.member?.permissions ?? "0");
-  if ((permissions & (ManageMessages | Administrator)) === 0n) return { text: "Only people who can manage messages can change auto replies." };
+  if (!isStaff(event.member, env.CHART_ROLES)) return { text: "Only mods, devs and the server's admins can change auto replies." };
   const sub = event.data?.options?.[0];
   const value = (name: string) => String(sub?.options?.find((o) => o.name === name)?.value ?? "");
-  if (sub?.name === "add") return add(env, value("trigger"), value("reply"), value("type") === "exact" ? "exact" : "anywhere", event.member?.user.id ?? "");
+  if (sub?.name === "add") {
+    const replies = ["reply", ...Array.from({ length: MaxReplies - 1 }, (_, i) => `reply${i + 2}`)].map(value);
+    return add(env, value("trigger"), replies, value("type") === "exact" ? "exact" : "anywhere", event.member?.user.id ?? "");
+  }
   if (sub?.name === "remove") return remove(env, value("trigger"));
   return list(env);
 }
@@ -130,19 +135,20 @@ function focusedOf(options: InteractionOption[]): string | null {
   return null;
 }
 
-async function add(env: Env, triggerInput: string, replyInput: string, match: Match, by: string): Promise<Outcome> {
+async function add(env: Env, triggerInput: string, replyInputs: string[], match: Match, by: string): Promise<Outcome> {
   const trigger = triggerInput.trim().replace(/\s+/g, " ");
   // slash command boxes can't hold a new line, so \n stands in for one
-  const reply = replyInput.replace(/\\n/g, "\n").trim();
+  const replies = replyInputs.map((reply) => reply.replace(/\\n/g, "\n").trim()).filter(Boolean);
   if (!trigger) return { text: "Give me a word or phrase to answer." };
-  if (!reply) return { text: "Give me something to say back." };
+  if (!replies.length) return { text: "Give me something to say back." };
   const rules = await loadAutoReplies(env);
   const old = rules.findIndex((r) => sameTrigger(r.trigger, trigger));
   if (old < 0 && rules.length >= MaxRules) return { text: `There are already ${MaxRules} auto replies. Remove one first.` };
-  const rule: AutoReply = { trigger, reply, match, by };
+  const rule: AutoReply = { trigger, replies, match, by };
   await save(env, old < 0 ? [...rules, rule] : rules.map((r, i) => (i === old ? rule : r)));
   const when = match === "exact" ? `someone sends just **${trigger}**` : `someone says **${trigger}** anywhere in a message`;
-  return { text: old < 0 ? `Done. When ${when}, I'll answer.` : `Changed. When ${when}, I'll answer with the new reply.` };
+  const pick = replies.length > 1 ? ` with one of ${replies.length} replies, picked at random` : "";
+  return { text: old < 0 ? `Done. When ${when}, I'll answer${pick}.` : `Changed. When ${when}, I'll answer${pick || " with the new reply"}.` };
 }
 
 async function remove(env: Env, triggerInput: string): Promise<Outcome> {
@@ -161,8 +167,9 @@ async function list(env: Env): Promise<Outcome> {
   const lines: string[] = [];
   let length = 0;
   for (const [i, rule] of rules.entries()) {
-    const preview = rule.reply.replace(/\s+/g, " ");
-    const line = `**${rule.trigger}** (${rule.match}): ${preview.length > 60 ? preview.slice(0, 60) + "..." : preview}`;
+    const preview = rule.replies[0].replace(/\s+/g, " ");
+    const more = rule.replies.length > 1 ? ` (+${rule.replies.length - 1} more, random)` : "";
+    const line = `**${rule.trigger}** (${rule.match}): ${preview.length > 60 ? preview.slice(0, 60) + "..." : preview}${more}`;
     if (length + line.length > 1800) {
       lines.push(`...and ${rules.length - i} more.`);
       break;

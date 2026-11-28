@@ -662,28 +662,27 @@ test("prompt buttons publish, update, dismiss and reject outsiders", async () =>
   assert.equal(deletedMessages.at(-1), "/channels/3001/messages/7779");
 });
 
-test("/autoreply adds, changes, lists and removes, only for people who manage messages", async () => {
+test("/autoreply adds, changes, lists and removes, only for mods, devs and admins", async () => {
   const pokes: string[] = [];
   const presence = env.PRESENCE;
   env.PRESENCE = { idFromName: () => "bot", get: () => ({ fetch: async (url: string) => (pokes.push(url), new Response("{}")) }) };
-  const mod = String(1n << 13n);
-  const autoreply = (sub: string, options: Array<{ name: string; value: string }> = [], permissions = mod) =>
-    slash({ type: 2, channel_id: "elsewhere", data: { name: "autoreply", options: [{ name: sub, type: 1, options }] }, member: { user: { id: "mod" }, permissions } });
-  const add = (trigger: string, reply: string, type: string) =>
-    autoreply("add", [{ name: "trigger", value: trigger }, { name: "reply", value: reply }, { name: "type", value: type }]);
+  const autoreply = (sub: string, options: Array<{ name: string; value: string }> = [], roles = ["chart-role"]) =>
+    slash({ type: 2, channel_id: "elsewhere", data: { name: "autoreply", options: [{ name: sub, type: 1, options }] }, member: { user: { id: "mod" }, permissions: String(1n << 13n), roles } });
+  const add = (trigger: string, reply: string, type: string, more: string[] = []) =>
+    autoreply("add", [{ name: "trigger", value: trigger }, { name: "reply", value: reply }, { name: "type", value: type }, ...more.map((value, i) => ({ name: `reply${i + 2}`, value }))]);
 
-  assert.match((await autoreply("list", [], "0")).answer ?? "", /Only people who can manage messages/);
+  assert.match((await autoreply("list", [], [])).answer ?? "", /Only mods, devs and the server's admins/, "managing messages alone isn't enough");
   assert.equal((await autoreply("list")).answer, "No auto replies yet. Add one with /autoreply add.");
   assert.equal((await add("  want ", "same", "exact")).answer, "Done. When someone sends just **want**, I'll answer.");
   assert.equal((await add("how to install", "open settings\\nthen modules", "anywhere")).answer, "Done. When someone says **how to install** anywhere in a message, I'll answer.");
-  assert.equal((await add("WANT", "me too", "exact")).answer, "Changed. When someone sends just **WANT**, I'll answer with the new reply.");
+  assert.equal((await add("WANT", "me too", "exact", ["", "same", " "])).answer, "Changed. When someone sends just **WANT**, I'll answer with one of 2 replies, picked at random.");
   assert.deepEqual(await getJson(env, "autoreplies"), [
-    { trigger: "WANT", reply: "me too", match: "exact", by: "mod" },
-    { trigger: "how to install", reply: "open settings\nthen modules", match: "anywhere", by: "mod" },
+    { trigger: "WANT", replies: ["me too", "same"], match: "exact", by: "mod" },
+    { trigger: "how to install", replies: ["open settings\nthen modules"], match: "anywhere", by: "mod" },
   ]);
   assert.equal(pokes.length, 3, "every change tells the bot");
   assert.equal(pokes[0], "https://presence/autoreplies");
-  assert.equal((await autoreply("list")).answer, "**WANT** (exact): me too\n**how to install** (anywhere): open settings then modules");
+  assert.equal((await autoreply("list")).answer, "**WANT** (exact): me too (+1 more, random)\n**how to install** (anywhere): open settings then modules");
 
   const typing = await slash({ type: 4, data: { name: "autoreply", options: [{ name: "remove", type: 1, options: [{ name: "trigger", value: "inst", focused: true }] }] } });
   assert.equal(typing.type, 8);

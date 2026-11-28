@@ -71,7 +71,7 @@ test("titles lose their bracketed prefixes and paid follows the forum or a tag",
 });
 
 test("auto replies match whole words, exact ones only the whole message, longest trigger first", () => {
-  const rule = (trigger: string, match: AutoReply["match"]): AutoReply => ({ trigger, reply: trigger, match, by: "mod" });
+  const rule = (trigger: string, match: AutoReply["match"]): AutoReply => ({ trigger, replies: [trigger], match, by: "mod" });
   const matchers = compileAutoReplies([rule("want", "exact"), rule("hi", "anywhere"), rule("how to install", "anywhere"), rule("install", "anywhere"), rule("c++", "anywhere")]);
   const answer = (text: string) => findAutoReply(matchers, text)?.trigger ?? null;
   assert.equal(answer("want"), "want");
