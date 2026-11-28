@@ -1,4 +1,4 @@
-// whether a member can see a channel, worked out the way discord does it, so "can see the paid forum" means the same here as in discord
+// whether a member can see a channel, worked out the way discord does it, so "can see the paid forum" means the same here as in discord; and who counts as staff
 
 const ViewChannel = 1n << 10n;
 const Administrator = 1n << 3n;
@@ -20,6 +20,13 @@ export interface GuildFacts {
   id: string;
   ownerId: string;
   roles: Role[];
+}
+
+// the mods and devs (by role), the server's owner and its admins; discord hands the owner administrator in the command itself
+export function isStaff(member: { permissions: string; roles?: string[] } | undefined, staffRoles: string): boolean {
+  const roles = staffRoles.split(",").map((id) => id.trim());
+  if ((member?.roles ?? []).some((role) => roles.includes(role))) return true;
+  return (BigInt(member?.permissions ?? "0") & Administrator) !== 0n;
 }
 
 export function canView(guild: GuildFacts, userId: string, memberRoles: string[], overwrites: Overwrite[]): boolean {

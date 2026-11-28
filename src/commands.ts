@@ -7,12 +7,12 @@ import { cleanTitle } from "./posts.ts";
 import { ChartSize, loadChart, saveChart } from "./chart.ts";
 import { deleteListing, dropPictures, isImage, loadListing, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
+import { isStaff } from "./permissions.ts";
 import { readModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
 
 // mods can change anyone's post: administrator, manage messages or manage threads
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
-const Administrator = 1n << 3n;
 const MaxDescription = 1500;
 // a pack reads every zip in one go, so it stays small enough to finish well inside a worker's limits
 const MaxPackItems = 10;
@@ -327,11 +327,7 @@ async function unpublish(event: Interaction, env: Env): Promise<Outcome> {
 
 // anyone with a chart role, the server's owner and its admins put a published post at one of the five spots of "best from community"
 async function setChart(event: Interaction, env: Env): Promise<Outcome> {
-  const chartRoles = env.CHART_ROLES.split(",").map((id) => id.trim());
-  const keeper = (event.member?.roles ?? []).some((role) => chartRoles.includes(role));
-  // discord hands the owner every permission in the command itself, administrator included
-  const admin = (BigInt(event.member?.permissions ?? "0") & Administrator) !== 0n;
-  if (!keeper && !admin) return { text: "Only the chart keepers and the server's admins can change the chart." };
+  if (!isStaff(event.member, env.CHART_ROLES)) return { text: "Only the chart keepers and the server's admins can change the chart." };
   const spot = Number(option(event, "lvl"));
   if (!Number.isInteger(spot) || spot < 1 || spot > ChartSize) return { text: `Pick a spot from 1 to ${ChartSize}.` };
   const input = option(event, "post");

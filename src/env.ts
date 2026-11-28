@@ -41,7 +41,7 @@ export interface Env {
   INVITE_URL: string;
   // the role someone gets for publishing a module
   PUBLISHER_ROLE: string;
-  // the roles whose members may use /setchart, split by commas; the owner and admins always may
+  // the mods' and devs' roles, who may use /setchart and /autoreply, split by commas; the owner and admins always may
   CHART_ROLES: string;
   // where the app waits for the sign-in to come back
   APP_REDIRECT: string;
