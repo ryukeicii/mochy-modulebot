@@ -1,7 +1,7 @@
 // keeps the bot online in discord, answers auto replies, and watches module forums for new posts and zip uploads so it can offer one-click publish/update buttons
 
 import { AutoReplier } from "./autoreply.ts";
-import { bot, type Message, type Thread } from "./discord.ts";
+import { bot, DiscordError, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
 import { GatewayIntents, looksPromptable, promptForMessage } from "./prompt.ts";
 
@@ -62,6 +62,7 @@ export class Presence {
   private savedSeq: number | null = null;
   private threads = new Map<string, Thread | null>();
   private prompted = new Set<string>();
+  private starterTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replier: AutoReplier;
   private state: ObjectState;
   private env: Env;
@@ -180,13 +181,22 @@ export class Presence {
           console.log(payload.t === "READY" ? "online" : "back online");
         }
         if (payload.t === "THREAD_CREATE" && payload.d) {
-          const thread = payload.d as Thread & { guild_id?: string };
+          const thread = payload.d as Thread & { guild_id?: string; newly_created?: boolean; message?: Message };
           if (thread.guild_id === this.env.GUILD_ID && forumsOf(this.env).some((f) => f.id === thread.parent_id)) {
             this.rememberThread(thread.id, thread);
+            if (thread.message) {
+              await this.maybePrompt(thread, thread.message);
+            } else if (thread.newly_created) {
+              // discord doesn't always deliver a separate MESSAGE_CREATE for a new forum post's starter message; fall back to fetching it once
+              this.scheduleStarterCheck(thread);
+            }
           }
         }
         if (payload.t === "MESSAGE_CREATE" && payload.d) {
           await this.onMessage(payload.d as Message & { channel_id: string; guild_id?: string; author: Message["author"] & { bot?: boolean } });
+        }
+        if (payload.t === "MESSAGE_UPDATE" && payload.d) {
+          await this.onMessageUpdate(payload.d as Partial<Message> & { id?: string; channel_id?: string; guild_id?: string; author?: Message["author"] & { bot?: boolean } });
         }
         break;
     }
@@ -194,19 +204,86 @@ export class Presence {
 
   private async onMessage(message: Message & { channel_id: string; guild_id?: string; author: Message["author"] & { bot?: boolean } }): Promise<void> {
     if (message.guild_id !== this.env.GUILD_ID) return;
+    if (message.id === message.channel_id) this.cancelStarterCheck(message.channel_id);
     // never bots, the bot's own replies included, or two bots could answer each other forever
     if (!message.author.bot) await this.replier.answer(message).catch((e) => console.log(`couldn't send auto reply: ${(e as Error).message}`));
+    await this.checkForPrompt(message);
+  }
+
+  private async onMessageUpdate(message: Partial<Message> & { id?: string; channel_id?: string; guild_id?: string; author?: Message["author"] & { bot?: boolean } }): Promise<void> {
+    if (message.guild_id !== this.env.GUILD_ID) return;
+    if (!message.id || !message.channel_id || !message.author || message.author.bot) return;
+    const normalized: Message & { channel_id: string; author: Message["author"] & { bot?: boolean } } = {
+      id: message.id,
+      channel_id: message.channel_id,
+      content: message.content ?? "",
+      author: message.author,
+      attachments: message.attachments ?? [],
+      embeds: message.embeds,
+      sticker_items: message.sticker_items,
+      message_snapshots: message.message_snapshots,
+    };
+    await this.checkForPrompt(normalized);
+  }
+
+  private async checkForPrompt(message: Message & { channel_id: string; author: Message["author"] & { bot?: boolean } }): Promise<void> {
     if (!looksPromptable(message)) return;
     if (this.prompted.has(message.id)) return;
-    let thread = this.threads.get(message.channel_id);
-    if (thread === undefined) {
-      const fetched = await bot<Thread>(this.env, `/channels/${message.channel_id}`).catch(() => null);
-      thread = fetched && forumsOf(this.env).some((f) => f.id === fetched.parent_id) ? fetched : null;
-      this.rememberThread(message.channel_id, thread);
-    }
+    const thread = await this.resolveForumThread(message.channel_id);
     if (!thread) return;
+    await this.maybePrompt(thread, message);
+  }
+
+  private async resolveForumThread(channelId: string): Promise<Thread | null> {
+    let thread = this.threads.get(channelId);
+    if (thread !== undefined) return thread;
+    try {
+      const fetched = await bot<Thread>(this.env, `/channels/${channelId}`);
+      thread = forumsOf(this.env).some((f) => f.id === fetched.parent_id) ? fetched : null;
+      this.rememberThread(channelId, thread);
+      return thread;
+    } catch (e) {
+      // only remember permanent misses (403/404); transient errors shouldn't silence a forum thread forever
+      if (e instanceof DiscordError && (e.status === 403 || e.status === 404)) {
+        this.rememberThread(channelId, null);
+      }
+      return null;
+    }
+  }
+
+  private async maybePrompt(thread: Thread, message: Message & { author?: Message["author"] & { bot?: boolean } }): Promise<void> {
+    if (!looksPromptable({ ...message, channel_id: thread.id })) return;
+    if (message.author.id !== thread.owner_id) return;
+    if (this.prompted.has(message.id)) return;
     this.rememberPrompted(message.id);
-    await promptForMessage(this.env, thread, message).catch((e) => console.log(`couldn't post module prompt: ${(e as Error).message}`));
+    try {
+      const sent = await promptForMessage(this.env, thread, message);
+      if (!sent) this.prompted.delete(message.id);
+    } catch (e) {
+      this.prompted.delete(message.id);
+      console.log(`couldn't post module prompt: ${(e as Error).message}`);
+    }
+  }
+
+  private scheduleStarterCheck(thread: Thread): void {
+    if (this.prompted.has(thread.id) || this.starterTimers.has(thread.id)) return;
+    const timer = setTimeout(() => {
+      this.starterTimers.delete(thread.id);
+      if (this.prompted.has(thread.id)) return;
+      void bot<Message>(this.env, `/channels/${thread.id}/messages/${thread.id}`)
+        .then((starter) => this.maybePrompt(thread, starter))
+        .catch(() => {});
+    }, 1500);
+    if (typeof (timer as { unref?: () => void }).unref === "function") (timer as { unref: () => void }).unref();
+    this.starterTimers.set(thread.id, timer);
+  }
+
+  private cancelStarterCheck(threadId: string): void {
+    const timer = this.starterTimers.get(threadId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.starterTimers.delete(threadId);
+    }
   }
 
   private rememberThread(id: string, thread: Thread | null): void {
@@ -227,6 +304,8 @@ export class Presence {
 
   // closing with a code other than 1000 keeps the session, so the next connection can resume it
   private drop(): void {
+    for (const timer of this.starterTimers.values()) clearTimeout(timer);
+    this.starterTimers.clear();
     const socket = this.socket;
     this.socket = null;
     try {

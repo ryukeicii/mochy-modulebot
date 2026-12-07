@@ -2,6 +2,7 @@
 
 import { autoReplyChoices } from "./autoreply.ts";
 import { helpText } from "./catalog.ts";
+import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { deleteReply, editReply, followUp } from "./discord.ts";
 import type { Context, Env } from "./env.ts";
@@ -34,6 +35,15 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   if (event.type === Autocomplete && event.data?.name === "autoreply") return reply({ type: Choices, data: { choices: await autoReplyChoices(event, env) } });
   const quick = event.type === Command ? Quick[event.data?.name ?? ""] : undefined;
   if (quick) return reply({ type: Answer, data: { content: quick.text, allowed_mentions: { parse: [] }, ...(quick.onlyYou ? { flags: OnlyYou } : {}) } });
+  // the bot says every line itself in the channel; the command's own answer is private and cleared
+  if (event.type === Command && event.data?.name === "disgrace") {
+    ctx.waitUntil(disgrace(event, env));
+    return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
+  }
+  if (event.type === Command && event.data?.name === "purge") {
+    ctx.waitUntil(purgeAnswer(event, env));
+    return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
+  }
   const run = event.type === Command ? Commands[event.data?.name ?? ""] : undefined;
   if (run) {
     // reading a zip or a picture can take longer than the 3 seconds discord waits, so it says "thinking" first and answers when done
@@ -72,6 +82,12 @@ async function answer(event: Interaction, env: Env, run: (event: Interaction, en
   } catch (e) {
     console.log(`couldn't answer ${label}: ${(e as Error).message}`);
   }
+}
+
+// the durable object answers a purge when it's done; only a refusal comes back here
+async function purgeAnswer(event: Interaction, env: Env): Promise<void> {
+  const refusal = await purge(event, env).catch(() => ({ text: "Something went wrong. Try again in a minute." }));
+  if (refusal) await editReply(event.application_id, event.token, refusal.text).catch(() => {});
 }
 
 function reply(body: unknown): Response {

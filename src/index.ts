@@ -3,16 +3,17 @@
 import { commandPayloads } from "./catalog.ts";
 import { attachmentsOf, bot, botWrite, tokens, type Message } from "./discord.ts";
 import type { Context, Env } from "./env.ts";
-import { buildIndex, loadIndex, type FeedIndex, type FeedModule } from "./feed.ts";
+import { buildIndex, isMochyPack, isZip, loadIndex, type FeedIndex, type FeedModule } from "./feed.ts";
 import { interaction } from "./interactions.ts";
 import type { Picture } from "./listing.ts";
 import { loadChart } from "./chart.ts";
 import { signedByOfficialBuild } from "./official.ts";
 import { canView } from "./permissions.ts";
 import { forget, fromTokens, load, newSessionId, save, type Session } from "./session.ts";
-import { getBlob, getText, pruneExpired, putText } from "./store.ts";
+import { assetsMigrated, getBlob, getText, migrateBlobsToR2, pruneExpired, putText } from "./store.ts";
 
 export { Presence } from "./presence.ts";
+export { Talker } from "./disgrace.ts";
 
 // who they are, and which roles they have in the server, which is all the paid forum's lock needs
 const Scopes = "identify guilds.members.read";
@@ -54,7 +55,10 @@ export default {
         return json({ error: "warming_up" }, 503);
       }
       if (request.method === "GET" && url.pathname === "/modules") {
-        const modules = listFor(index, session, url.origin);
+        const assetBase = env.ASSETS && env.ASSETS_URL && (await assetsMigrated(env))
+          ? env.ASSETS_URL.replace(/\/+$/, "")
+          : url.origin;
+        const modules = listFor(index, session, assetBase);
         // only spots holding a module this person can see; the app keeps them in chart order
         const shown = new Set(modules.map((m) => m.id));
         const chart = (await loadChart(env)).filter((id): id is string => !!id && shown.has(id));
@@ -74,6 +78,7 @@ export default {
     ctx.waitUntil(buildIndex(env));
     ctx.waitUntil(keepOnline(env));
     ctx.waitUntil(pruneExpired(env).catch((e) => console.log(`couldn't prune expired entries: ${(e as Error).message}`)));
+    ctx.waitUntil(migrateBlobsToR2(env).catch((e) => console.log(`couldn't migrate blobs to r2: ${(e as Error).message}`)));
   },
 };
 
@@ -260,13 +265,14 @@ async function download(postId: string, index: FeedIndex, session: Session, env:
   if (!zip) return json({ error: "not_a_zip" }, 404);
   const message = await bot<Message>(env, `/channels/${postId}/messages/${zip.message}`);
   const files = attachmentsOf(message);
-  const attachment = files.find((a) => a.id === zip.attachment) ?? files.find((a) => a.filename.toLowerCase().endsWith(".zip"));
+  const attachment = files.find((a) => a.id === zip.attachment) ?? files.find(isZip);
   if (!attachment) return json({ error: "gone" }, 410);
   const file = await fetch(attachment.url);
   if (!file.ok || !file.body) return json({ error: "gone" }, 502);
+  const contentType = isMochyPack(attachment) ? "application/octet-stream" : "application/zip";
   return new Response(file.body, {
     headers: {
-      "Content-Type": "application/zip",
+      "Content-Type": contentType,
       "Content-Disposition": `attachment; filename="${attachment.filename.replace(/[^\w.-]/g, "_")}"`,
       "Cache-Control": "no-store",
     },

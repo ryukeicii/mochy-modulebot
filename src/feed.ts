@@ -6,10 +6,10 @@ import { loadListing, type Listing } from "./listing.ts";
 import type { GuildFacts, Overwrite } from "./permissions.ts";
 import { cleanTitle, isPaid, kindOf, summary, text, type Kind } from "./posts.ts";
 import { deleteBlob, deleteKey, getJson, listJsonByPrefix, putBlob, putJson } from "./store.ts";
-import { readModuleZip } from "./zip.ts";
+import { downloadModuleZip } from "./zip.ts";
 
-// bigger than any look or source module should be; bigger zips are skipped rather than read on every run
-const MaxZipBytes = 15 * 1024 * 1024;
+// matches the app's 40 MB module download cap; bigger archives are skipped rather than read on every run
+export const MaxZipBytes = 40 * 1024 * 1024;
 
 // what the post's own zip says, kept so a post nobody touched isn't downloaded again
 export interface PostRead {
@@ -203,7 +203,7 @@ async function readPost(env: Env, thread: Thread, known?: PostRead): Promise<Pos
   // with message content hidden every post would look zipless and fall out of the store, so the run keeps what it had instead
   if (messages.length && messages.every(looksHidden)) throw new Error("every message came back empty; message content intent is off");
   const starter = messages.find((m) => m.id === thread.id) ?? null;
-  const newest = messages.find((m) => m.author.id === thread.owner_id && m.attachments.some(isZip));
+  const newest = messages.find((m) => m.author.id === thread.owner_id && attachmentsOf(m).some(isZip));
   const pick = await getJson<Pick>(env, `pick:${thread.id}`);
   const picked = pick && (!newest || BigInt(newest.id) < BigInt(pick.at))
     ? messages.find((m) => m.id === pick.message) ?? (await bot<Message>(env, `/channels/${thread.id}/messages/${pick.message}`).catch(() => null))
@@ -217,13 +217,11 @@ async function readPost(env: Env, thread: Thread, known?: PostRead): Promise<Pos
   return readZip(env, thread, zipMessage, starter);
 }
 
-// downloads a message's zip and reads its manifest and icon
+// downloads a message's .zip or .mochypck and reads its manifest and icon
 async function readZip(env: Env, thread: Thread, zipMessage: Message, starter: Message | null): Promise<PostRead | null> {
   const attachment = attachmentsOf(zipMessage).find(isZip);
   if (!attachment || attachment.size > MaxZipBytes) return null;
-  const download = await fetch(attachment.url);
-  if (!download.ok) throw new Error(`zip download said ${download.status}`);
-  const zip = await readModuleZip(new Uint8Array(await download.arrayBuffer()));
+  const zip = await downloadModuleZip(attachment.url, attachment.filename);
   if (!zip) return null;
   const m = zip.manifest;
   if (zip.icon) await putBlob(env, `icon:${thread.id}`, zip.icon.bytes, zip.icon.type);
@@ -248,6 +246,12 @@ function snowflakeNow(): string {
   return String(BigInt(Date.now() - 1420070400000) << 22n);
 }
 
+export function isMochyPack(a: { filename: string }): boolean {
+  return a.filename.toLowerCase().endsWith(".mochypck");
+}
+
+// true for either a .zip module or a compiled .mochypck binary pack
 export function isZip(a: { filename: string; content_type?: string }): boolean {
-  return a.filename.toLowerCase().endsWith(".zip") || (a.content_type ?? "").toLowerCase().includes("zip");
+  const name = a.filename.toLowerCase();
+  return name.endsWith(".zip") || name.endsWith(".mochypck") || (a.content_type ?? "").toLowerCase().includes("zip");
 }

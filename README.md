@@ -19,7 +19,7 @@ or `/publishweb`.
 - **Tags:** the forum's tags say what kind it is. A tag with "player" in it makes a player theme; "look", "theme", "skin",
   "glass" or "font" a look; "source", "audio", "lyrics", "metadata" or "provider" a source. "Paid" or "premium" marks it
   paid. With no tags, the title's prefix or the manifest decides.
-- **Attach the `.zip`** (the same one Mochy adds from a file) and a picture of it in the same message.
+- **Attach the `.zip` or `.mochypck`** (the same one Mochy adds from a file) and a picture of it in the same message (or across two messages).
 
 Every command points at a message: paste its link (copy it from the message's menu), or just its id when you run it inside
 the post. The post's author and mods can use them. When one works the bot posts what changed in the post for everyone; when
@@ -27,11 +27,11 @@ something's wrong, only you see why.
 
 | Command | What it does |
 |---|---|
-| `/publish` | Puts the post in the store. The message needs the `.zip` and at least one picture: the first picture becomes the banner and the message's words the description. The author gets the publisher role. |
-| `/publishlink` | For a module people add by link (a GitHub project or a module's address): the message needs the link and a picture. The store's ADD adds it from that link, so its updates come from there too. |
-| `/publishweb` | For a module that lives on a web page: the message needs the page's link and a picture, and the store's button opens it. |
-| `/modulepack` | For several modules in one post: the message needs at least two `.zip` files or links (or both, up to 10) and a picture. Each zip is read for its name, version and icon; a link takes its name from `[Name](link)` or the GitHub project. People add each one on its own from the pack's page. Run it again to change what's in the pack. |
-| `/update` | Makes that message's zip the module now. A picture next to it becomes the new banner. Without it, the newest zip from the author takes over within 10 minutes; a picked zip stays until the author posts a newer one. |
+| `/publish` | Puts the post in the store. The message needs the `.zip` or `.mochypck` and at least one picture (or pass a second `module` message): the first picture becomes the banner and the message's words the description. The author gets the publisher role. |
+| `/publishlink` | For a module people add by link (a GitHub project or a module's address): the message needs the link and a picture (or a second message). The store's ADD adds it from that link, so its updates come from there too. |
+| `/publishweb` | For a module that lives on a web page: the message needs the page's link and a picture (or a second message), and the store's button opens it. |
+| `/modulepack` | For several modules in one post: the message needs at least two `.zip`/`.mochypck` files or links (or both, up to 10) and a picture. Each file is read for its name, version and icon; a link takes its name from `[Name](link)` or the GitHub project. People add each one on its own from the pack's page. Run it again to change what's in the pack. |
+| `/update` | Makes that message's `.zip` or `.mochypck` the module now. A picture next to it becomes the new banner. Without it, the newest upload from the author takes over within 10 minutes; a picked upload stays until the author posts a newer one. |
 | `/preview` | The message's pictures (up to 8) become the store page's previews. |
 | `/banner` | The message's first picture becomes the store page's banner. |
 | `/icon` | The message's first picture becomes the store icon, in place of the zip's own. |
@@ -60,18 +60,20 @@ answers that it can't see what's in messages, Message Content Intent is off in t
    - **OAuth2:** copy the client id and client secret, and add the redirect `https://<your worker>/callback`.
    - **Invite the bot** to Mochy's Bar with the `bot` and `applications.commands` scopes and *View Channels*, *Read Message
      History*, *Send Messages in Threads* and *Manage Roles*, and make sure it can see every module forum, the paid ones included. Drag the bot's role
-     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`. Auto replies also need *Send Messages* in every channel they should answer in.
+     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`/`.mochypck`. Auto replies also need *Send Messages* in every channel they should answer in.
 2. **The worker.**
    ```
    npm install
    npx wrangler d1 create mochy-module-feed                       # put the database_id it prints into wrangler.toml
    npx wrangler d1 execute mochy-module-feed --remote --file=schema.sql
+   npx wrangler r2 bucket create mochy-module-feed-assets         # connect cdn.mochy.fun as its custom domain in Cloudflare R2
    npx wrangler secret put BOT_TOKEN
    npx wrangler secret put CLIENT_SECRET
    npx wrangler secret put STORE_KEY        # the same key as MODULE_STORE_KEY in Mochy's local.properties and GitHub secrets
    ```
-   In `wrangler.toml` set `CLIENT_ID`, and list every module forum in `FORUMS`, for example
+   In `wrangler.toml` set `CLIENT_ID`, `ASSETS_URL` (your R2 bucket's public custom domain so icon and picture loads skip the worker), and list every module forum in `FORUMS`, for example
    `[{"id": "1566642801482006599", "paid": false}, {"id": "<paid forum id>", "paid": true}]`. Then `npx wrangler deploy`.
+   Any existing icons or pictures still in D1 are copied to R2 automatically on the cron, and `/modules` switches to `ASSETS_URL` as soon as the copy finishes.
    The first list is read on the first cron run or the first time someone opens the browser.
 3. **The commands.** Once it's deployed, run `BOT_TOKEN=<bot token> npm run register -- https://<your worker>`. It checks
    `CLIENT_ID` and `PUBLIC_KEY` against the bot, adds the commands to Mochy's Bar and sets the app's Interactions Endpoint URL

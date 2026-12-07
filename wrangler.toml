@@ -2,25 +2,45 @@
 name = "mochy-module-feed"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
+# keep workers.dev online alongside feed.mochy.fun so older app builds keep working
+workers_dev = true
+
+routes = [
+  { pattern = "feed.mochy.fun", custom_domain = true }
+]
 
 # reads the forums every 10 minutes
 [triggers]
 crons = ["*/10 * * * *"]
 
-# the module index, listings, icons, pictures and sign-in sessions; make it with: npx wrangler d1 create mochy-module-feed
+# the module index, listings and sign-in sessions; make it with: npx wrangler d1 create mochy-module-feed
 [[d1_databases]]
 binding = "DB"
 database_name = "mochy-module-feed"
 database_id = "3971e69f-ae7c-43dc-9aea-36ad9093a1ba"
+
+# module icons and store pictures; make it with: npx wrangler r2 bucket create mochy-module-feed-assets
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "mochy-module-feed-assets"
 
 # keeps the bot online in discord by holding its gateway connection
 [[durable_objects.bindings]]
 name = "PRESENCE"
 class_name = "Presence"
 
+# says /disgrace line by line, from an alarm that may run for minutes
+[[durable_objects.bindings]]
+name = "TALKER"
+class_name = "Talker"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Presence"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Talker"]
 
 [vars]
 # the discord application's client id (Developer Portal, OAuth2)
@@ -38,5 +58,7 @@ PUBLISHER_ROLE = "1573471059636654090"
 CHART_ROLES = "916499311083266119,916496733456977962"
 # where mochy waits for the sign-in to come back
 APP_REDIRECT = "mochy-modules://signed-in"
+# public custom domain attached to the ASSETS r2 bucket, so icon and picture loads skip the worker
+ASSETS_URL = "https://cdn.mochy.fun"
 
 # secrets, never in this file: npx wrangler secret put BOT_TOKEN, npx wrangler secret put CLIENT_SECRET

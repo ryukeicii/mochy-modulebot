@@ -1,4 +1,6 @@
-// just enough of a zip reader to pull a module's manifest.json and icon out of a post's zip, without any packages
+// just enough of a zip reader to pull a module's manifest.json and icon out of a post's zip (or .mochypck), without any packages
+
+import { isMochyPackBytes, isMochyPackFilename, packManifest, readMochyPack, readMochyPackHead } from "./pack.ts";
 
 const EndOfDirectory = 0x06054b50;
 const DirectoryEntry = 0x02014b50;
@@ -64,9 +66,15 @@ export interface ModuleZip {
 
 const IconTypes: Record<string, string> = { png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" };
 
-// the manifest nearest the zip's top (mochy allows one folder around it) and the icon it names, next to it
+// reads either a compiled .mochypck (MPCK header) or a .zip containing manifest.json
 export async function readModuleZip(bytes: Uint8Array): Promise<ModuleZip | null> {
-  const entries = listZip(bytes);
+  if (isMochyPackBytes(bytes)) return readMochyPack(bytes);
+  let entries: ZipEntry[];
+  try {
+    entries = listZip(bytes);
+  } catch {
+    return null;
+  }
   const manifestEntry = entries
     .filter((e) => e.name === "manifest.json" || e.name.endsWith("/manifest.json"))
     .sort((a, b) => a.name.length - b.name.length)[0];
@@ -80,4 +88,25 @@ export async function readModuleZip(bytes: Uint8Array): Promise<ModuleZip | null
   const iconEntry = iconPath && type ? entries.find((e) => e.name === root + iconPath) : undefined;
   if (iconEntry && type && iconEntry.size <= 512 * 1024) icon = { bytes: await readEntry(bytes, iconEntry), type };
   return { manifest, icon };
+}
+
+// downloads a .zip or .mochypck from discord and reads its metadata; .mochypck tries a 128 KB range read first to skip downloading multi-MB payloads when there's no embedded icon
+export async function downloadModuleZip(url: string, filename: string): Promise<ModuleZip | null> {
+  if (isMochyPackFilename(filename)) {
+    const partial = await fetch(url, { headers: { Range: "bytes=0-131071" } }).catch(() => null);
+    if (partial?.ok) {
+      const bytes = new Uint8Array(await partial.arrayBuffer());
+      if (partial.status === 200) return readModuleZip(bytes);
+      if (partial.status === 206) {
+        const head = await readMochyPackHead(bytes);
+        if (head && head !== "truncated" && !head.needsPayloadIcon) {
+          return { manifest: packManifest(head.meta), icon: null };
+        }
+        if (head === null) return null;
+      }
+    }
+  }
+  const download = await fetch(url);
+  if (!download.ok) throw new Error(`module download said ${download.status}`);
+  return readModuleZip(new Uint8Array(await download.arrayBuffer()));
 }

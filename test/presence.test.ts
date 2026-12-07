@@ -59,6 +59,7 @@ const channels: Record<string, unknown> = {
   "/channels/2001": { id: "2001", name: "Existing", parent_id: "free", owner_id: "maker", last_message_id: "2002" },
   "/channels/9999": { id: "9999", name: "General", parent_id: "other-cat", owner_id: "maker", last_message_id: "9999" },
 };
+let failChannelOnce: string | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   if (url.includes("gateway") || url.includes("resume")) {
@@ -71,6 +72,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (init?.method === "POST") {
     posted.push({ path, body: JSON.parse(String(init.body)) });
     return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  }
+  if (failChannelOnce && path === failChannelOnce) {
+    failChannelOnce = null;
+    return new Response('{"message":"upstream error"}', { status: 500 });
   }
   if (path in channels) return new Response(JSON.stringify(channels[path]), { headers: { "Content-Type": "application/json" } });
   return new Response("{}", { status: 404 });
@@ -234,4 +239,218 @@ test("auto replies answer once per channel, skip bots, pick at random and pick u
   await say("54", "well hello there");
   Math.random = random;
   assert.equal(posted.at(-1)?.body.content, "yo");
+});
+
+test("live detection handles .mochypck, split messages, edits, packs, inline/fallback starters and transient errors", async () => {
+  const fresh = new Presence(state, env);
+  await fresh.fetch();
+  await last().say({ op: 10, d: { heartbeat_interval: 40000 } });
+  await last().say({ op: 0, t: "READY", s: 1, d: { session_id: "s4", resume_gateway_url: "wss://resume.discord.gg" } });
+  const before = posted.length;
+
+  // 1. .mochypck + banner inline on THREAD_CREATE -> prompts immediately, and duplicate MESSAGE_CREATE doesn't double-prompt
+  const inlineStarter = {
+    id: "4001",
+    channel_id: "4001",
+    guild_id: "g",
+    author: { id: "maker", username: "maker" },
+    content: "spotify pack",
+    attachments: [
+      { id: "mp1", filename: "mochy-spotify.mochypck", size: 22 * 1024 * 1024, url: "https://cdn.test/spotify.mochypck" },
+      { id: "im1", filename: "banner.png", size: 500, url: "https://cdn.test/banner.png", content_type: "image/png" },
+    ],
+  };
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 2, d: { id: "4001", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Spotify", newly_created: true, message: inlineStarter } });
+  assert.equal(posted.length, before + 1);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publish:4001:4001");
+  await last().say({ op: 0, t: "MESSAGE_CREATE", s: 3, d: inlineStarter });
+  assert.equal(posted.length, before + 1, "does not double-prompt when MESSAGE_CREATE echoes inline starter");
+
+  // 2. already-published post receiving a new .mochypck -> offers Update
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 4,
+    d: {
+      id: "2003",
+      channel_id: "2001",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "pack update",
+      attachments: [{ id: "mp2", filename: "v3.mochypck", size: 2000, url: "https://cdn.test/v3.mochypck" }],
+    },
+  });
+  assert.equal(posted.length, before + 2);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:update:2001:2003");
+
+  // 3. starter has .mochypck only (hint), then author replies with banner -> offers Publish with starter + banner
+  const packStarter = {
+    id: "4002",
+    channel_id: "4002",
+    guild_id: "g",
+    author: { id: "maker", username: "maker" },
+    content: "cool pack",
+    attachments: [{ id: "mp3", filename: "cool.mochypck", size: 1500, url: "https://cdn.test/cool.mochypck" }],
+  };
+  channels["/channels/4002/messages/4002"] = packStarter;
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 5, d: { id: "4002", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Split Pack" } });
+  await last().say({ op: 0, t: "MESSAGE_CREATE", s: 6, d: packStarter });
+  assert.equal(posted.length, before + 3);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:dismiss:4002:4002", "hints for missing banner");
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 7,
+    d: {
+      id: "4003",
+      channel_id: "4002",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "",
+      attachments: [{ id: "im2", filename: "cover.png", size: 500, url: "https://cdn.test/cover.png", content_type: "image/png" }],
+    },
+  });
+  assert.equal(posted.length, before + 4);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publish:4002:4002:4003");
+
+  // 4. starter has link only (hint), then author replies with banner -> offers Publish Link + Publish Web
+  const linkStarter = {
+    id: "4004",
+    channel_id: "4004",
+    guild_id: "g",
+    author: { id: "maker", username: "maker" },
+    content: "grab it at https://github.com/ryukeicii/cool-mod",
+    attachments: [],
+  };
+  channels["/channels/4004/messages/4004"] = linkStarter;
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 8, d: { id: "4004", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Split Link" } });
+  await last().say({ op: 0, t: "MESSAGE_CREATE", s: 9, d: linkStarter });
+  assert.equal(posted.length, before + 5);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:dismiss:4004:4004");
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 10,
+    d: {
+      id: "4005",
+      channel_id: "4004",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "",
+      attachments: [{ id: "im3", filename: "cover.png", size: 500, url: "https://cdn.test/cover.png", content_type: "image/png" }],
+    },
+  });
+  assert.equal(posted.length, before + 6);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publishlink:4004:4004:4005");
+  assert.equal(posted.at(-1)?.body.components[0].components[1].custom_id, "prompt:publishweb:4004:4004:4005");
+
+  // 5. multiple archives in one message + banner -> offers Publish Pack
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 11, d: { id: "4006", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Bundle" } });
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 12,
+    d: {
+      id: "4006",
+      channel_id: "4006",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "two modules",
+      attachments: [
+        { id: "b1", filename: "one.zip", size: 500, url: "https://cdn.test/one.zip" },
+        { id: "b2", filename: "two.mochypck", size: 500, url: "https://cdn.test/two.mochypck" },
+        { id: "im4", filename: "banner.png", size: 500, url: "https://cdn.test/banner.png", content_type: "image/png" },
+      ],
+    },
+  });
+  assert.equal(posted.length, before + 7);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:modulepack:4006:4006");
+
+  // 6. MESSAGE_UPDATE adding a link to a banner-only starter -> prompts without triggering auto-replies
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 13, d: { id: "4007", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Edited Post" } });
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 14,
+    d: {
+      id: "4007",
+      channel_id: "4007",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "banner first",
+      attachments: [{ id: "im5", filename: "banner.png", size: 500, url: "https://cdn.test/banner.png", content_type: "image/png" }],
+    },
+  });
+  assert.equal(posted.length, before + 7, "banner alone stays quiet");
+  await last().say({
+    op: 0,
+    t: "MESSAGE_UPDATE",
+    s: 15,
+    d: {
+      id: "4007",
+      channel_id: "4007",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "hello https://github.com/ryukeicii/edited-mod",
+      attachments: [{ id: "im5", filename: "banner.png", size: 500, url: "https://cdn.test/banner.png", content_type: "image/png" }],
+    },
+  });
+  assert.equal(posted.length, before + 8, "edit prompts once and skips auto-replies");
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publishlink:4007:4007");
+
+  // 7. transient 500 while resolving a forum thread does NOT permanently mute the thread
+  channels["/channels/4008"] = { id: "4008", name: "Flaky", parent_id: "free", owner_id: "maker", last_message_id: "4009" };
+  failChannelOnce = "/channels/4008";
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 16,
+    d: {
+      id: "4008",
+      channel_id: "4008",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "first try",
+      attachments: [
+        { id: "f1", filename: "a.mochypck", size: 500, url: "https://cdn.test/a.mochypck" },
+        { id: "im6", filename: "b.png", size: 500, url: "https://cdn.test/b.png", content_type: "image/png" },
+      ],
+    },
+  });
+  assert.equal(posted.length, before + 8, "transient error skipped silently");
+  await last().say({
+    op: 0,
+    t: "MESSAGE_CREATE",
+    s: 17,
+    d: {
+      id: "4009",
+      channel_id: "4008",
+      guild_id: "g",
+      author: { id: "maker", username: "maker" },
+      content: "second try",
+      attachments: [
+        { id: "f2", filename: "a.mochypck", size: 500, url: "https://cdn.test/a.mochypck" },
+        { id: "im7", filename: "b.png", size: 500, url: "https://cdn.test/b.png", content_type: "image/png" },
+      ],
+    },
+  });
+  assert.equal(posted.length, before + 9, "next message resolves thread and prompts");
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publish:4008:4009");
+
+  // 8. THREAD_CREATE with newly_created: true and NO MESSAGE_CREATE -> fallback fetches starter and prompts
+  channels["/channels/4010/messages/4010"] = {
+    id: "4010",
+    channel_id: "4010",
+    guild_id: "g",
+    author: { id: "maker", username: "maker" },
+    content: "no message_create delivered",
+    attachments: [
+      { id: "f3", filename: "fallback.mochypck", size: 500, url: "https://cdn.test/fallback.mochypck" },
+      { id: "im8", filename: "b.png", size: 500, url: "https://cdn.test/b.png", content_type: "image/png" },
+    ],
+  };
+  await last().say({ op: 0, t: "THREAD_CREATE", s: 18, d: { id: "4010", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Fallback Starter", newly_created: true } });
+  await new Promise((resolve) => setTimeout(resolve, 1650));
+  assert.equal(posted.length, before + 10);
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publish:4010:4010");
 });

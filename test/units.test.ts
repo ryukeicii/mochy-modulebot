@@ -4,9 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileAutoReplies, findAutoReply, type AutoReply } from "../src/autoreply.ts";
+import { isMochyPackBytes, packManifest, readMochyPackHead } from "../src/pack.ts";
 import { canView } from "../src/permissions.ts";
 import { cleanTitle, isPaid, kindOf } from "../src/posts.ts";
 import { readModuleZip } from "../src/zip.ts";
+import { buildMochyPack, SamplePng } from "./pack-fixture.ts";
 
 test("reads a module zip's manifest and icon", async () => {
   const zip = await readModuleZip(new Uint8Array(readFileSync(new URL("./fixtures/look.zip", import.meta.url))));
@@ -22,6 +24,65 @@ test("a zip with no manifest isn't a module", async () => {
   const empty = new Uint8Array(22);
   new DataView(empty.buffer).setUint32(0, 0x06054b50, true);
   assert.equal(await readModuleZip(empty), null);
+});
+
+test("reads a .mochypck binary pack's header, capabilities, and embedded icon", async () => {
+  const bytes = buildMochyPack({
+    packId: "com.mochyy.pack.spotify",
+    name: "Spotify Pack",
+    version: "2.1.0",
+    author: "Mochy",
+    description: "Spotify streaming & search",
+    providerCapabilities: [(1n << 0n) | (1n << 2n) | (1n << 9n)],
+    iconPath: "assets/icon.png",
+    iconBytes: SamplePng,
+  });
+  assert.equal(isMochyPackBytes(bytes), true);
+  const parsed = await readModuleZip(bytes);
+  assert.ok(parsed);
+  assert.equal(parsed.manifest.id, "com.mochyy.pack.spotify");
+  assert.equal(parsed.manifest.name, "Spotify Pack");
+  assert.equal(parsed.manifest.version, "2.1.0");
+  assert.equal(parsed.manifest.author, "Mochy");
+  assert.equal(parsed.manifest.stream, true);
+  assert.equal(parsed.manifest.search, true);
+  assert.equal(parsed.manifest.lyrics, true);
+  assert.equal(kindOf([], "Spotify", { stream: true, search: true }), "source");
+  assert.equal(parsed.icon?.type, "image/png");
+  assert.deepEqual(parsed.icon?.bytes, SamplePng);
+});
+
+test("reads a v1 uncompressed .mochypck head from a range prefix and rejects corrupt packs", async () => {
+  const themePack = buildMochyPack({
+    packId: "com.mochyy.pack.look",
+    name: "Glass Look Pack",
+    version: "1.0.0",
+    indexVersion: 1,
+    compressIndex: false,
+    capabilities: 1n << 16n,
+    providerCapabilities: [],
+    extraPayloadBytes: 200_000,
+  });
+  // a small prefix has the entire header+index and knows no payload icon download is needed
+  const head = await readMochyPackHead(themePack.subarray(0, 2048));
+  assert.ok(head && head !== "truncated");
+  assert.equal(head.needsPayloadIcon, false);
+  const manifest = packManifest(head.meta);
+  assert.equal(manifest.id, "com.mochyy.pack.look");
+  assert.equal(manifest.look, true);
+  assert.equal(kindOf([], "Glass Look Pack", { look: true }), "look");
+
+  // truncated prefix tells the downloader to fetch more bytes
+  assert.equal(await readMochyPackHead(themePack.subarray(0, 40)), "truncated");
+  assert.equal(await readMochyPackHead(themePack.subarray(0, 90)), "truncated");
+
+  // flipping a byte inside the index fails sha-256 verification
+  const tampered = new Uint8Array(themePack);
+  tampered[82] ^= 0xff;
+  assert.equal(await readModuleZip(tampered), null);
+
+  // random non-zip non-pack garbage fails cleanly without throwing
+  assert.equal(await readModuleZip(new Uint8Array([1, 2, 3, 4, 5, 6])), null);
 });
 
 const guild = {

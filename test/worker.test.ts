@@ -7,10 +7,31 @@ import { test } from "node:test";
 import worker from "../src/index.ts";
 import type { AutoReply } from "../src/autoreply.ts";
 import { CommandList } from "../src/catalog.ts";
-import type { D1, D1Statement, Env } from "../src/env.ts";
-import { BlobChunkBytes, getBlob, getJson, getText, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
+import type { D1, D1Statement, Env, R2Bucket } from "../src/env.ts";
+import { assetsMigrated, BlobChunkBytes, deleteBlob, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
+import { buildMochyPack, SamplePng } from "./pack-fixture.ts";
 
 const zipBytes = readFileSync(new URL("./fixtures/look.zip", import.meta.url));
+const packBytes = buildMochyPack({
+  packId: "com.mochyy.pack.spotify",
+  name: "Spotify Pack",
+  version: "2.0.0",
+  author: "Mochy Dev",
+  description: "Spotify provider pack",
+  providerCapabilities: [(1n << 0n) | (1n << 2n)],
+  iconPath: "assets/icon.png",
+  iconBytes: SamplePng,
+});
+const bigPackBytes = buildMochyPack({
+  packId: "com.mochyy.pack.spotify",
+  name: "Spotify Pack",
+  version: "2.1.0",
+  author: "Mochy Dev",
+  description: "Spotify provider pack",
+  providerCapabilities: [(1n << 0n) | (1n << 2n)],
+  extraPayloadBytes: 200_000,
+});
+const packDownloads = { range: 0, full: 0 };
 const schemaSql = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
 const View = String(1 << 10);
 
@@ -54,6 +75,7 @@ function memoryD1(): D1 {
 
 const freeThread = { id: "1001", name: "[LOOKS] Liquid Glass", parent_id: "free", owner_id: "maker", last_message_id: "1001", applied_tags: ["t-looks"], thread_metadata: { archived: false, create_timestamp: "2026-11-01T00:00:00Z" } };
 const hiddenThread = { id: "3001", name: "Unlisted Thing", parent_id: "free", owner_id: "maker2", last_message_id: "3004", applied_tags: [], thread_metadata: { archived: false, create_timestamp: "2026-11-03T00:00:00Z" } };
+const packThread = { id: "4001", name: "Spotify Pack", parent_id: "free", owner_id: "maker2", last_message_id: "4005", applied_tags: [], thread_metadata: { archived: false, create_timestamp: "2026-11-04T00:00:00Z" } };
 const paidThread = { id: "2001", name: "Gold Glass", parent_id: "paid", owner_id: "maker", last_message_id: "2001", applied_tags: [], thread_metadata: { archived: true, create_timestamp: "2026-11-02T00:00:00Z" } };
 const post = (id: string) => [{ id, content: "a glass for the bars", author: { id: "maker", username: "maker" }, attachments: [{ id: `a${id}`, filename: "look.zip", size: zipBytes.length, url: `https://cdn.test/${id}.zip` }] }];
 
@@ -78,6 +100,12 @@ let hideEverything = false;
 // a pack: two zips, a named link and a bare one, and its banner; and a message with only one module
 const packMessage = { id: "3007", content: "Two looks and more: [Neon Player](https://github.com/someone/neon) and https://example.com/x", author: { id: "maker2", username: "maker2" }, attachments: [picture("pic11"), zipFile("z1"), zipFile("z2")] };
 const lonelyPack = { id: "3008", content: "just one", author: { id: "maker2", username: "maker2" }, attachments: [picture("pic12"), zipFile("z3")] };
+const mochyPackFile = (id: string, filename = "spotify.mochypck", bytes = packBytes) => ({ id, filename, size: bytes.length, url: `https://cdn.test/${id}/${filename}` });
+const mochyPackStarter = { id: "4001", content: "Stream from Spotify.", author: { id: "maker2", username: "maker2" }, attachments: [mochyPackFile("mp1")] };
+const mochyPackBannerReply = { id: "4002", content: "", author: { id: "maker2", username: "maker2" }, attachments: [picture("picPack")] };
+const mochyPackBigUpdate = { id: "4003", content: "v2.1", author: { id: "maker2", username: "maker2" }, attachments: [mochyPackFile("mp2", "spotify-big.mochypck", bigPackBytes)] };
+const mochyPackSplitLink = { id: "4004", content: "Get it at https://github.com/ryukeicii/split-mod", author: { id: "maker2", username: "maker2" }, attachments: [] };
+const mochyPackSplitBundle = { id: "4005", content: "Zip plus binary pack", author: { id: "maker2", username: "maker2" }, attachments: [zipFile("zb1"), mochyPackFile("mpBundle")] };
 const rolesGiven: string[] = [];
 let roleFails = false;
 
@@ -94,7 +122,25 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
   const auth = new Headers(init?.headers).get("Authorization") ?? "";
   const ok = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-  if (url.hostname === "cdn.test") return new Response(zipBytes);
+  if (url.hostname === "cdn.test") {
+    if (url.pathname.endsWith(".mochypck")) {
+      const data = url.pathname.includes("big") ? bigPackBytes : packBytes;
+      const range = new Headers(init?.headers).get("Range");
+      const match = range?.match(/^bytes=(\d+)-(\d+)$/);
+      if (match) {
+        packDownloads.range++;
+        const start = Number(match[1]);
+        const end = Math.min(Number(match[2]), data.length - 1);
+        return new Response(data.subarray(start, end + 1) as BodyInit, {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${end}/${data.length}` },
+        });
+      }
+      packDownloads.full++;
+      return new Response(data as BodyInit);
+    }
+    return new Response(zipBytes);
+  }
   const path = url.pathname.replace("/api/v10", "");
   if (path === "/oauth2/token") {
     const code = new URLSearchParams(String(init?.body)).get("code") ?? "";
@@ -122,7 +168,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     const routes: Record<string, unknown> = {
       "/guilds/g": { id: "g", owner_id: "owner", roles: [{ id: "g", permissions: View }, { id: "buyer", permissions: "0" }] },
-      "/guilds/g/threads/active": { threads: [freeThread, hiddenThread] },
+      "/guilds/g/threads/active": { threads: [freeThread, hiddenThread, packThread] },
       "/channels/free": { available_tags: [{ id: "t-looks", name: "Looks" }], permission_overwrites: [] },
       "/channels/paid": { available_tags: [], permission_overwrites: [{ id: "g", type: 0, allow: "0", deny: View }, { id: "buyer", type: 0, allow: View, deny: "0" }] },
       "/channels/free/threads/archived/public": { threads: [], has_more: false },
@@ -143,6 +189,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       "/channels/3001/messages/3006": webPage,
       "/channels/3001/messages/3007": packMessage,
       "/channels/3001/messages/3008": lonelyPack,
+      "/channels/4001": packThread,
+      "/channels/4001/messages": [mochyPackSplitBundle, mochyPackSplitLink, mochyPackBigUpdate, mochyPackBannerReply, mochyPackStarter],
+      "/channels/4001/messages/4001": mochyPackStarter,
+      "/channels/4001/messages/4002": mochyPackBannerReply,
+      "/channels/4001/messages/4003": mochyPackBigUpdate,
+      "/channels/4001/messages/4004": mochyPackSplitLink,
+      "/channels/4001/messages/4005": mochyPackSplitBundle,
       "/channels/1001/messages/1006": hidden,
       "/channels/2001/messages/2001": post("2001")[0],
     };
@@ -162,6 +215,7 @@ const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", keys.publicKe
 const env: Env = {
   DB: memoryD1(),
   PRESENCE: { idFromName: () => "bot", get: () => ({ fetch: async () => new Response("{}") }) },
+  TALKER: { idFromName: () => "talker", get: () => ({ fetch: async () => new Response("ok") }) },
   BOT_TOKEN: "bot",
   CLIENT_SECRET: "secret",
   STORE_KEY: "test-store-key",
@@ -183,7 +237,7 @@ async function sign(method: string, path: string, extra: string, key = env.STORE
   return { time: String(time), signature };
 }
 
-async function call(path: string, session?: string, method = "GET", signed = true): Promise<Response> {
+async function call(path: string, session?: string, method = "GET", signed = true, targetEnv = env): Promise<Response> {
   const url = new URL(`https://feed.test${path}`);
   const headers: Record<string, string> = session ? { Authorization: `Bearer ${session}` } : {};
   if (signed && url.pathname === "/login") {
@@ -195,7 +249,7 @@ async function call(path: string, session?: string, method = "GET", signed = tru
     headers["X-Mochy-Time"] = time;
     headers["X-Mochy-Sign"] = signature;
   }
-  return worker.fetch(new Request(url, { method, headers }), env, ctx);
+  return worker.fetch(new Request(url, { method, headers }), targetEnv, ctx);
 }
 
 // signs in with a pretend discord code and digs the session out of the page that sends the browser back to the app
@@ -507,7 +561,7 @@ test("/whatis and /src answer everyone with their links", async () => {
 
 test("/help lists every command, only for whoever asked", async () => {
   const help = await quick("help", true);
-  for (const command of CommandList) assert.ok(help.includes(`\`/${command.name}\``), `/help mentions /${command.name}`);
+  for (const command of CommandList) assert.equal(help.includes(`\`/${command.name}\``), !command.ownerOnly, `/help ${command.ownerOnly ? "leaves out" : "mentions"} /${command.name}`);
   assert.ok(help.length < 2000, "fits in one discord message");
   for (const command of CommandList) assert.ok(command.description.length <= 100, `/${command.name}'s description fits discord`);
 });
@@ -692,4 +746,148 @@ test("/autoreply adds, changes, lists and removes, only for mods, devs and admin
   assert.equal((await autoreply("remove", [{ name: "trigger", value: "want" }])).answer, "Removed the auto reply for **WANT**.");
   assert.equal((await getJson<AutoReply[]>(env, "autoreplies"))?.length, 1);
   env.PRESENCE = presence;
+});
+
+function memoryR2(): { bucket: R2Bucket; objects: Map<string, { bytes: Uint8Array; httpMetadata?: { contentType?: string; cacheControl?: string } }> } {
+  const objects = new Map<string, { bytes: Uint8Array; httpMetadata?: { contentType?: string; cacheControl?: string } }>();
+  const bucket: R2Bucket = {
+    head: async (key) => (objects.has(key) ? { key } : null),
+    get: async (key) => {
+      const entry = objects.get(key);
+      if (!entry) return null;
+      return {
+        httpMetadata: entry.httpMetadata,
+        arrayBuffer: async () => entry.bytes.buffer.slice(entry.bytes.byteOffset, entry.bytes.byteOffset + entry.bytes.byteLength) as ArrayBuffer,
+      };
+    },
+    put: async (key, value, options) => {
+      const bytes = value instanceof Uint8Array
+        ? new Uint8Array(value)
+        : value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : ArrayBuffer.isView(value)
+            ? new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength))
+            : new TextEncoder().encode(value);
+      objects.set(key, { bytes, httpMetadata: options?.httpMetadata });
+    },
+    delete: async (key) => {
+      objects.delete(key);
+    },
+  };
+  return { bucket, objects };
+}
+
+test("r2 stores icons and pictures, migrates legacy d1 blobs, and switches /modules to ASSETS_URL once done", async () => {
+  const { bucket, objects } = memoryR2();
+  const r2Env: Env = { ...env, ASSETS: bucket, ASSETS_URL: "https://cdn.mochy.fun/" };
+
+  // legacy blobs still live in d1 from earlier tests, so /modules keeps serving through the worker until migration finishes
+  assert.equal(await assetsMigrated(r2Env), false);
+  const member = await signIn("member");
+  const before = (await (await call("/modules", member, "GET", true, r2Env)).json()) as { modules: Array<{ id: string; icon: string | null; banner: string | null }> };
+  const glassBefore = before.modules.find((m) => m.id === "1001");
+  assert.ok(glassBefore?.banner?.startsWith("https://feed.test/pictures/1001/"));
+
+  // new writes go directly to r2 with proper object keys and cache headers
+  await putBlob(r2Env, "picture:5555:abc", new Uint8Array([9, 8, 7]), "image/webp");
+  const written = objects.get("pictures/5555/abc");
+  assert.ok(written);
+  assert.equal(written.httpMetadata?.contentType, "image/webp");
+  assert.equal(written.httpMetadata?.cacheControl, "public, max-age=31536000, immutable");
+  assert.deepEqual((await getBlob(r2Env, "picture:5555:abc"))?.bytes, new Uint8Array([9, 8, 7]));
+  await deleteBlob(r2Env, "picture:5555:abc");
+  assert.equal(objects.has("pictures/5555/abc"), false);
+
+  // drain all legacy d1 blobs into r2 in batches
+  let moved = 0;
+  for (let i = 0; i < 20; i++) {
+    const batch = await migrateBlobsToR2(r2Env, 3);
+    moved += batch;
+    if (batch === 0) break;
+  }
+  assert.ok(moved > 0, "migrated legacy blobs from d1 to r2");
+  assert.equal(await assetsMigrated(r2Env), true);
+  assert.equal(await r2Env.DB.prepare("SELECT COUNT(*) AS n FROM blobs").first<{ n: number }>().then((r) => r?.n), 0);
+  assert.ok(objects.has("pictures/1001/pic1"), "picture moved to r2 under pictures/<post>/<id>");
+
+  // once migration completes, /modules switches icons and pictures straight to ASSETS_URL
+  const after = (await (await call("/modules", member, "GET", true, r2Env)).json()) as { modules: Array<{ id: string; icon: string | null; banner: string | null; previews: string[] }> };
+  const glassAfter = after.modules.find((m) => m.id === "1001");
+  assert.equal(glassAfter?.banner, "https://cdn.mochy.fun/pictures/1001/pic1");
+  assert.equal(glassAfter?.icon, "https://cdn.mochy.fun/pictures/1001/pic1");
+  assert.ok(glassAfter?.previews.every((u) => u.startsWith("https://cdn.mochy.fun/pictures/1001/")));
+
+  // worker fallback routes (/pictures/... and /icons/...) still serve from r2 for older clients
+  const fallback = await call("/pictures/1001/pic1", undefined, "GET", false, r2Env);
+  assert.equal(fallback.status, 200);
+});
+
+test(".mochypck publishes, updates via range fetch, serves octet-stream, and works with split-message prompt buttons", async () => {
+  const click = (customId: string, promptMsg: string) =>
+    slash({
+      type: 3,
+      channel_id: "4001",
+      message: { id: promptMsg },
+      data: { component_type: 2, custom_id: customId },
+      member: { user: { id: "maker2" }, permissions: "0" },
+    });
+
+  // 1. split-message Publish button (starter has .mochypck + description, reply has banner)
+  const pub = await click("prompt:publish:4001:4001:4002", "8001");
+  assert.equal(pub.answer, done("Published **Spotify Pack** 2.0.0."));
+  assert.equal(deletedMessages.at(-1), "/channels/4001/messages/8001");
+
+  const member = await signIn("member");
+  const listed = (await (await call("/modules", member)).json()) as { modules: Array<Record<string, unknown>> };
+  const spotify = listed.modules.find((m) => m.id === "4001");
+  assert.ok(spotify);
+  assert.equal(spotify.moduleId, "com.mochyy.pack.spotify");
+  assert.equal(spotify.version, "2.0.0");
+  assert.equal(spotify.author, "Mochy Dev");
+  assert.equal(spotify.description, "Stream from Spotify.");
+  assert.equal(spotify.kind, "source");
+  assert.equal(spotify.install, "zip");
+  assert.equal(spotify.icon, "https://feed.test/icons/4001");
+  assert.equal(spotify.banner, "https://feed.test/pictures/4001/picPack");
+
+  // extracted icon from the .mochypck's embedded payload zip is served from /icons/:id
+  const iconRes = await call("/icons/4001");
+  assert.equal(iconRes.status, 200);
+  assert.equal(iconRes.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(new Uint8Array(await iconRes.arrayBuffer()), SamplePng);
+
+  // downloading the .mochypck returns exact binary bytes with octet-stream and .mochypck filename
+  const dl = await call("/modules/4001/zip", member);
+  assert.equal(dl.status, 200);
+  assert.equal(dl.headers.get("Content-Type"), "application/octet-stream");
+  assert.equal(dl.headers.get("Content-Disposition"), 'attachment; filename="spotify.mochypck"');
+  assert.deepEqual(new Uint8Array(await dl.arrayBuffer()), packBytes);
+
+  // 2. Update button with a 200 KB iconless .mochypck reads only the 128 KB range prefix (0 full fetches)
+  const beforeRange = packDownloads.range;
+  const beforeFull = packDownloads.full;
+  const upd = await click("prompt:update:4001:4003", "8002");
+  assert.equal(upd.answer, done("Updated **Spotify Pack** to 2.1.0."));
+  assert.equal(packDownloads.range, beforeRange + 1, "used range request for .mochypck header");
+  assert.equal(packDownloads.full, beforeFull, "skipped full payload download when pack has no icon");
+
+  // 3. split-message Publish Link button (link message + banner reply)
+  const pubLink = await click("prompt:publishlink:4001:4004:4002", "8003");
+  assert.equal(pubLink.answer, done("Published **Spotify Pack**, added from its link."));
+
+  // 4. split-message Publish Pack button (mixed .zip + .mochypck message + banner reply)
+  const pubPack = await click("prompt:modulepack:4001:4005:4002", "8004");
+  assert.equal(pubPack.answer, done("Published **Spotify Pack**, a pack of 2 modules."));
+  const afterPack = (await (await call("/modules", member)).json()) as { modules: Array<Record<string, unknown>> };
+  const bundle = afterPack.modules.find((m) => m.id === "4001") as { install: string; description: string; pack: Array<Record<string, unknown>> };
+  assert.equal(bundle.install, "pack");
+  assert.equal(bundle.description, "Zip plus binary pack");
+  assert.equal(bundle.pack.length, 2);
+  assert.equal(bundle.pack[0].moduleId, "liquid-glass");
+  assert.equal(bundle.pack[1].moduleId, "com.mochyy.pack.spotify");
+  assert.equal(bundle.pack[1].version, "2.0.0");
+  const packItemDl = await call("/modules/4001/zip?item=mpBundle", member);
+  assert.equal(packItemDl.status, 200);
+  assert.equal(packItemDl.headers.get("Content-Type"), "application/octet-stream");
+  assert.equal(packItemDl.headers.get("Content-Disposition"), 'attachment; filename="spotify.mochypck"');
 });

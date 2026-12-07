@@ -18,15 +18,38 @@ export interface D1 {
   batch(statements: D1Statement[]): Promise<unknown[]>;
 }
 
+// the little of cloudflare's r2 this uses for module icons and store pictures
+export interface R2Object {
+  httpMetadata?: { contentType?: string; cacheControl?: string };
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface R2Bucket {
+  head?(key: string): Promise<unknown | null>;
+  get(key: string): Promise<R2Object | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | ArrayBufferView | Uint8Array | string,
+    options?: { httpMetadata?: { contentType?: string; cacheControl?: string } },
+  ): Promise<unknown>;
+  delete(key: string): Promise<void>;
+}
+
 // the durable object that keeps the bot online, reached by name
 export interface Objects {
   idFromName(name: string): unknown;
-  get(id: unknown): { fetch(input: string): Promise<Response> };
+  get(id: unknown): { fetch(input: string, init?: { method?: string; body?: string }): Promise<Response> };
 }
 
 export interface Env {
   DB: D1;
+  // optional r2 bucket for icons and pictures so image loads skip the worker once migrated
+  ASSETS?: R2Bucket;
+  // public address of the r2 bucket (for example "https://cdn.mochy.fun")
+  ASSETS_URL?: string;
   PRESENCE: Objects;
+  // the durable object that says /disgrace line by line and clears it with /purge
+  TALKER: Objects;
   // secrets: wrangler secret put BOT_TOKEN, CLIENT_SECRET and STORE_KEY
   BOT_TOKEN: string;
   CLIENT_SECRET: string;

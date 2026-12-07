@@ -12,18 +12,20 @@ export interface CommandInfo {
   takesMessage: boolean;
   // discord's options, for a command that takes something other than a message
   options?: unknown[];
+  // only the server's owner may run it; discord hides it from everyone else, and /help leaves it out
+  ownerOnly?: boolean;
 }
 
 export const CommandList: CommandInfo[] = [
   {
     name: "publish",
     group: "Publishing",
-    description: "Put your module in Mochy's store from a message, with an optional zip message or link",
-    help: "puts your module in the store from a message with a picture and description, plus an optional zip message or module link.",
+    description: "Put your module in Mochy's store from a message, with an optional file message or link",
+    help: "puts your module (.zip or .mochypck) in the store from a message with a picture and description, plus an optional file message or module link.",
     takesMessage: true,
     options: [
       { name: "message", type: 3, required: true, description: "Message with description and banner picture (link or id)" },
-      { name: "module", type: 3, required: false, description: "Optional: message link/id with the .zip, or a module link (GitHub/URL)" },
+      { name: "module", type: 3, required: false, description: "Optional: message link/id with the .zip/.mochypck, or a module link" },
     ],
   },
   {
@@ -43,15 +45,15 @@ export const CommandList: CommandInfo[] = [
   {
     name: "modulepack",
     group: "Publishing",
-    description: "Publish a pack of modules: a message with their zips or links and a picture",
-    help: "the same, for a pack: a message with several .zip files and links (GitHub and the like), and a picture. People add each one on its own from the pack's page.",
+    description: "Publish a pack of modules: a message with their .zip/.mochypck files or links and a picture",
+    help: "the same, for a pack: a message with several .zip / .mochypck files and links (GitHub and the like), and a picture. People add each one on its own from the pack's page.",
     takesMessage: true,
   },
   {
     name: "update",
     group: "Changing a published module",
-    description: "Update a module from a message with its new zip",
-    help: "swaps in the .zip from a message. A picture next to it becomes the new banner.",
+    description: "Update a module from a message with its new .zip or .mochypck",
+    help: "swaps in the .zip or .mochypck from a message. A picture next to it becomes the new banner.",
     takesMessage: true,
   },
   {
@@ -138,6 +140,8 @@ export const CommandList: CommandInfo[] = [
   },
   { name: "whatis", group: "Everything else", description: "What Mochy modules are, and how to make one", help: "links the module guide.", takesMessage: false },
   { name: "src", group: "Everything else", description: "Where this bot's code lives", help: "links this bot's code.", takesMessage: false },
+  { name: "disgrace", group: "Everything else", description: "Watch the robot have a very bad day", help: "the robot's bad day.", takesMessage: false, ownerOnly: true },
+  { name: "purge", group: "Everything else", description: "Take back every /disgrace message (mods and devs)", help: "deletes every /disgrace line. Staff only.", takesMessage: false },
   { name: "help", group: "Everything else", description: "What every command does", help: "shows this list.", takesMessage: false },
 ];
 
@@ -147,6 +151,8 @@ export function commandPayloads() {
     type: 1,
     name: c.name,
     description: c.description,
+    // "0" lets nobody but the owner and admins see it in the server; the worker still checks for the owner
+    ...(c.ownerOnly ? { default_member_permissions: "0" } : {}),
     ...(c.options
       ? { options: c.options }
       : c.takesMessage
@@ -159,7 +165,7 @@ export function commandPayloads() {
 export function helpText(): string {
   const groups = [...new Set(CommandList.map((c) => c.group))];
   const sections = groups.map((group) => {
-    const lines = CommandList.filter((c) => c.group === group).map((c) => `\`/${c.name}\` ${c.help}`);
+    const lines = CommandList.filter((c) => c.group === group && !c.ownerOnly).map((c) => `\`/${c.name}\` ${c.help}`);
     return [`**${group}**`, ...lines].join("\n");
   });
   return [

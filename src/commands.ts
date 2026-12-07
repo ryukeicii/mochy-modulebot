@@ -2,23 +2,22 @@
 
 import { attachmentsOf, bot, botWrite, looksHidden, textOf, type Attachment, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
-import { isZip, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
+import { isZip, MaxZipBytes, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
 import { cleanTitle } from "./posts.ts";
 import { ChartSize, loadChart, saveChart } from "./chart.ts";
 import { deleteListing, dropPictures, isImage, loadListing, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
 import { isStaff } from "./permissions.ts";
-import { readModuleZip } from "./zip.ts";
+import { downloadModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
 
 // mods can change anyone's post: administrator, manage messages or manage threads
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
 const MaxDescription = 1500;
-// a pack reads every zip in one go, so it stays small enough to finish well inside a worker's limits
+// a pack reads every archive in one go, so it stays small enough to finish well inside a worker's limits
 const MaxPackItems = 10;
-const MaxZipBytes = 15 * 1024 * 1024;
 
-const NotAModule = "That zip isn't a module I can read. It needs a manifest.json and has to be under 15 MB.";
+const NotAModule = "That file isn't a module I can read. A .zip needs a manifest.json, a .mochypck needs a valid pack header, and it has to be under 40 MB.";
 const NotPublished = "This post isn't in the store yet. Run /publish on it first.";
 const NoPictures = "That message has no pictures.";
 
@@ -57,9 +56,9 @@ type Run = (target: Target, env: Env) => Promise<Outcome>;
 
 export const Commands: Record<string, (event: Interaction, env: Env) => Promise<Outcome>> = {
   publish: (event, env) => withTarget(event, env, (target) => publish(target, env, option(event, "module"))),
-  publishlink: (event, env) => withTarget(event, env, (target) => publishLinked(target, env, "link")),
-  publishweb: (event, env) => withTarget(event, env, (target) => publishLinked(target, env, "web")),
-  modulepack: (event, env) => withTarget(event, env, modulePack),
+  publishlink: (event, env) => withTarget(event, env, (target) => publishLinked(target, env, "link", option(event, "module"))),
+  publishweb: (event, env) => withTarget(event, env, (target) => publishLinked(target, env, "web", option(event, "module"))),
+  modulepack: (event, env) => withTarget(event, env, (target) => modulePack(target, env, option(event, "module"))),
   update: (event, env) => withTarget(event, env, update),
   preview: (event, env) => withTarget(event, env, (target) => preview(target, env, boolOption(event, "addimage"))),
   banner: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "banner")),
@@ -138,7 +137,7 @@ async function publish({ thread, message, userId }: Target, env: Env, sourceInpu
       if (msgLink) {
         return publishWithLink(thread, message, banner, msgLink, userId, env, "link");
       }
-      return { text: `I couldn't find a .zip or module link on that second message (${describeMessage(sourceMessage)}).` };
+      return { text: `I couldn't find a .zip, .mochypck, or module link on that second message (${describeMessage(sourceMessage)}).` };
     }
     const link = firstLink(source);
     if (link) {
@@ -151,12 +150,12 @@ async function publish({ thread, message, userId }: Target, env: Env, sourceInpu
       if (tooBig(banner)) return { text: tooBigText(banner) };
       return publishWithLink(thread, message, banner, link, userId, env, "link");
     }
-    return { text: "Give me a message link/id with the .zip, or a https:// module link (GitHub and the like)." };
+    return { text: "Give me a message link/id with the .zip or .mochypck, or a https:// module link (GitHub and the like)." };
   }
   const msgAttachments = attachmentsOf(message);
   const pictures = msgAttachments.filter(isImage);
   if (!msgAttachments.some(isZip) || !pictures.length) {
-    return { text: "To publish, point me at a message with the module's .zip and at least one picture of it. The first picture becomes the store banner." };
+    return { text: "To publish, point me at a message with the module's .zip or .mochypck and at least one picture of it. The first picture becomes the store banner." };
   }
   if (tooBig(pictures[0])) return { text: tooBigText(pictures[0]) };
   return publishZip(thread, message, message, pictures[0], userId, env);
@@ -171,7 +170,7 @@ async function publishZip(thread: Thread, infoMessage: Message, zipMessage: Mess
     link: null,
     author: null,
     publisher: userId,
-    description: infoMessage.content.trim().slice(0, MaxDescription) || old?.description || "",
+    description: infoMessage.content.trim().slice(0, MaxDescription) || zipMessage.content.trim().slice(0, MaxDescription) || old?.description || "",
     banner: await savePicture(env, thread.id, banner),
     previews: old?.previews ?? [],
     icon: old?.icon ?? null,
@@ -182,16 +181,25 @@ async function publishZip(thread: Thread, infoMessage: Message, zipMessage: Mess
   return { text: `Published **${nameOf(module, thread)}**${read.version ? ` ${read.version}` : ""}.`, done: true, note: await giveRole(env, thread.owner_id) };
 }
 
-// a module published with a link and a picture; the store adds it from the link, or opens the page for a web one
-async function publishLinked({ thread, message, userId }: Target, env: Env, install: Install): Promise<Outcome> {
-  const link = firstLink(message.content);
-  const pictures = message.attachments.filter(isImage);
-  if (!link || !pictures.length) {
+// a module published with a link and a picture (on one message, or split across two); the store adds it from the link, or opens the page for a web one
+async function publishLinked({ thread, message, userId }: Target, env: Env, install: Install, extraInput = ""): Promise<Outcome> {
+  let other: Message | null = null;
+  if (extraInput.trim()) {
+    const ref = messageFrom(extraInput, thread.id);
+    if (!ref || ref.channel !== thread.id) return { text: "That second message isn't in this post." };
+    other = ref.message === message.id ? message : await bot<Message>(env, `/channels/${thread.id}/messages/${ref.message}`).catch(() => null);
+    if (!other) return { text: "I couldn't find that second message." };
+    if (looksHidden(other)) return { text: "I can't see what's in messages right now. Turn on Message Content Intent for the bot in the Developer Portal (Bot page), then try again." };
+  }
+  const link = firstLink(textOf(message)) ?? (other ? firstLink(textOf(other)) : null);
+  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined);
+  if (!link || !banner) {
     const what = install === "link" ? "the module's link (a GitHub project or a module's address)" : "the web page's link";
     return { text: `To publish this way, point me at a message with ${what} and at least one picture. The first picture becomes the store banner.` };
   }
-  if (tooBig(pictures[0])) return { text: tooBigText(pictures[0]) };
-  return publishWithLink(thread, message, pictures[0], link, userId, env, install);
+  if (tooBig(banner)) return { text: tooBigText(banner) };
+  const infoMessage = message.content.trim() ? message : other ?? message;
+  return publishWithLink(thread, infoMessage, banner, link, userId, env, install);
 }
 
 async function publishWithLink(thread: Thread, message: Message, banner: Attachment, link: string, userId: string, env: Env, install: Install): Promise<Outcome> {
@@ -244,11 +252,12 @@ async function update({ thread, message }: Target, env: Env): Promise<Outcome> {
   const old = await loadListing(env, thread.id);
   if (!old) return { text: NotPublished };
   if (old.install === "link" || old.install === "web") {
-    return { text: "This one is published as a link, so there's no zip to swap. Run /publishlink or /publishweb again to change its link, or /publish to switch it to a zip." };
+    return { text: "This one is published as a link, so there's no archive to swap. Run /publishlink or /publishweb again to change its link, or /publish to switch it to a .zip or .mochypck." };
   }
-  if (old.install === "pack") return { text: "This one is a pack. Run /modulepack again with its new zips and links." };
-  if (!message.attachments.some(isZip)) return { text: "I couldn't find a .zip on that message." };
-  const picture = message.attachments.find(isImage);
+  if (old.install === "pack") return { text: "This one is a pack. Run /modulepack again with its new files and links." };
+  const files = attachmentsOf(message);
+  if (!files.some(isZip)) return { text: "I couldn't find a .zip or .mochypck on that message." };
+  const picture = files.find(isImage);
   if (picture && tooBig(picture)) return { text: tooBigText(picture) };
   const read = await pickZip(env, thread, message);
   if (!read) return { text: NotAModule };
@@ -356,36 +365,47 @@ async function changeListing(env: Env, postId: string, old: Listing | null, list
   if (old) await dropPictures(env, postId, picturesOf(old), picturesOf(listing));
 }
 
-// several modules in one post: every zip and link in the message, and a picture for the banner; each is added on its own from the pack's page
-async function modulePack({ thread, message, userId }: Target, env: Env): Promise<Outcome> {
-  const zips = message.attachments.filter(isZip).slice(0, MaxPackItems);
-  const links = linksIn(message.content).slice(0, MaxPackItems - zips.length);
-  const pictures = message.attachments.filter(isImage);
-  if (zips.length + links.length < 2 || !pictures.length) {
-    return { text: "A pack needs a message with at least two modules, as .zip files or links (GitHub and the like), and a picture for its banner." };
+// several modules in one post: every .zip/.mochypck and link in the message, and a picture for the banner; each is added on its own from the pack's page
+async function modulePack({ thread, message, userId }: Target, env: Env, extraInput = ""): Promise<Outcome> {
+  let other: Message | null = null;
+  if (extraInput.trim()) {
+    const ref = messageFrom(extraInput, thread.id);
+    if (!ref || ref.channel !== thread.id) return { text: "That second message isn't in this post." };
+    other = ref.message === message.id ? message : await bot<Message>(env, `/channels/${thread.id}/messages/${ref.message}`).catch(() => null);
+    if (!other) return { text: "I couldn't find that second message." };
+    if (looksHidden(other)) return { text: "I can't see what's in messages right now. Turn on Message Content Intent for the bot in the Developer Portal (Bot page), then try again." };
   }
-  if (tooBig(pictures[0])) return { text: tooBigText(pictures[0]) };
+  const countItems = (m: Message) => attachmentsOf(m).filter(isZip).length + linksIn(textOf(m)).length;
+  const sourceMessage = other && countItems(other) > countItems(message) ? other : message;
+  const zips = attachmentsOf(sourceMessage).filter(isZip).slice(0, MaxPackItems);
+  const links = linksIn(textOf(sourceMessage)).slice(0, MaxPackItems - zips.length);
+  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined);
+  if (zips.length + links.length < 2 || !banner) {
+    return { text: "A pack needs a message with at least two modules, as .zip / .mochypck files or links (GitHub and the like), and a picture for its banner." };
+  }
+  if (tooBig(banner)) return { text: tooBigText(banner) };
   const big = zips.find((zip) => zip.size > MaxZipBytes);
-  if (big) return { text: `${big.filename} is over 15 MB, too big for the store.` };
+  if (big) return { text: `${big.filename} is over 40 MB, too big for the store.` };
   const items: PackItem[] = [];
   for (const zip of zips) {
-    const item = await packZip(env, thread.id, message.id, zip);
-    if (!item) return { text: `${zip.filename} isn't a module I can read. Every zip in a pack needs its own manifest.json.` };
+    const item = await packZip(env, thread.id, sourceMessage.id, zip);
+    if (!item) return { text: `${zip.filename} isn't a module I can read. Every .zip needs a manifest.json and every .mochypck needs a valid pack header.` };
     items.push(item);
   }
   links.forEach((link, index) => {
     items.push({ kind: "link", id: `link${index}`, name: link.label ?? nameOfLink(link.url), moduleId: null, version: null, size: null, icon: null, link: link.url, message: null });
   });
   const old = await loadListing(env, thread.id);
-  const words = links.reduce((text, link) => text.replace(link.written, ""), message.content).replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  const descSource = message.content.trim() ? message : sourceMessage;
+  const words = links.reduce((text, link) => text.replace(link.written, ""), descSource.content).replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
   const listing: Listing = {
     install: "pack",
     link: null,
     pack: items,
-    author: message.author.global_name ?? message.author.username,
+    author: descSource.author.global_name ?? descSource.author.username,
     publisher: userId,
     description: words.slice(0, MaxDescription) || old?.description || "",
-    banner: await savePicture(env, thread.id, pictures[0]),
+    banner: await savePicture(env, thread.id, banner),
     previews: old?.previews ?? [],
     icon: old?.icon ?? null,
     publishedAt: old?.publishedAt ?? Date.now(),
@@ -396,11 +416,9 @@ async function modulePack({ thread, message, userId }: Target, env: Env): Promis
   return { text: `Published **${nameOf(module, thread)}**, a pack of ${items.length} modules.`, done: true, note: await giveRole(env, thread.owner_id) };
 }
 
-// reads one of a pack's zips for its name, id, version and icon; null when it isn't a module
+// reads one of a pack's archives (.zip or .mochypck) for its name, id, version and icon; null when it isn't a module
 async function packZip(env: Env, postId: string, messageId: string, zip: Attachment): Promise<PackItem | null> {
-  const download = await fetch(zip.url);
-  if (!download.ok) throw new Error(`zip download said ${download.status}`);
-  const read = await readModuleZip(new Uint8Array(await download.arrayBuffer()));
+  const read = await downloadModuleZip(zip.url, zip.filename);
   if (!read) return null;
   const m = read.manifest;
   const text = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null);
@@ -412,7 +430,7 @@ async function packZip(env: Env, postId: string, messageId: string, zip: Attachm
   return {
     kind: "zip",
     id: zip.id,
-    name: text(m.name, 80) ?? zip.filename.replace(/\.zip$/i, ""),
+    name: text(m.name, 80) ?? zip.filename.replace(/\.(?:zip|mochypck)$/i, ""),
     moduleId: text(m.id, 120),
     version: text(m.version, 40),
     size: zip.size,
