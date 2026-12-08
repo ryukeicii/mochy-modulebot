@@ -9,6 +9,8 @@ import type { AutoReply } from "../src/autoreply.ts";
 import { CommandList } from "../src/catalog.ts";
 import type { D1, D1Statement, Env, R2Bucket } from "../src/env.ts";
 import { assetsMigrated, BlobChunkBytes, deleteBlob, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
+import { flushDownloads, resetDownloadsForTest } from "../src/downloads.ts";
+import { subcategoryOf } from "../src/posts.ts";
 import { buildMochyPack, SamplePng } from "./pack-fixture.ts";
 
 const zipBytes = readFileSync(new URL("./fixtures/look.zip", import.meta.url));
@@ -890,4 +892,121 @@ test(".mochypck publishes, updates via range fetch, serves octet-stream, and wor
   assert.equal(packItemDl.status, 200);
   assert.equal(packItemDl.headers.get("Content-Type"), "application/octet-stream");
   assert.equal(packItemDl.headers.get("Content-Disposition"), 'attachment; filename="spotify.mochypck"');
+});
+
+test("/chart add, remove, review, sync and download tracking with dedupe and coalesced flushes", async () => {
+  resetDownloadsForTest();
+  // earlier tests download the same modules into this shared database, so the counts start from zero here
+  await env.DB.prepare("DELETE FROM module_downloads").run();
+  const member = await signIn("member");
+  const buyer = await signIn("buyer");
+
+  // a regular member cannot run /chart
+  const denied = await slash({
+    type: 2,
+    channel_id: "1001",
+    data: { name: "chart", options: [{ name: "add", type: 1, options: [{ name: "list", value: "must_have" }, { name: "post", value: "1001" }] }] },
+    member: { user: { id: "someone" }, permissions: "0", roles: [] },
+  });
+  assert.equal(denied.answer, "Only mods, devs and the server's admins can manage store charts.");
+
+  // mods can add a published post to must_have, hi_res and top_picks
+  const addMust = await slash({
+    type: 2,
+    channel_id: "1001",
+    data: { name: "chart", options: [{ name: "add", type: 1, options: [{ name: "list", value: "must_have" }] }] },
+    member: { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] },
+  });
+  assert.equal(addMust.answer, done("Added **Liquid Glass** to **Must have**."));
+
+  const addHiRes = await slash({
+    type: 2,
+    channel_id: "elsewhere",
+    data: { name: "chart", options: [{ name: "add", type: 1, options: [{ name: "list", value: "hi_res" }, { name: "post", value: "4001" }] }] },
+    member: { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] },
+  });
+  assert.equal(addHiRes.answer, done("Added **Spotify Pack** to **Hi-Res**."));
+
+  // download zip twice as the same user -> counted once; second user -> counted twice
+  let dl1 = await call("/modules/1001/zip", member);
+  assert.equal(dl1.status, 200);
+  await dl1.arrayBuffer();
+  let dl1Again = await call("/modules/1001/zip", member);
+  assert.equal(dl1Again.status, 200);
+  await dl1Again.arrayBuffer();
+  let dl2 = await call("/modules/1001/zip", buyer);
+  assert.equal(dl2.status, 200);
+  await dl2.arrayBuffer();
+
+  // link/web download tracking ping counts once per user too
+  const ping1 = await call("/modules/4001/download", member, "POST");
+  assert.equal(ping1.status, 200);
+  const ping1Again = await call("/modules/4001/download", member, "POST");
+  assert.equal(ping1Again.status, 200);
+
+  await flushDownloads(env);
+
+  const feed = (await (await call("/modules", member)).json()) as {
+    collections: { must_have: string[]; hi_res: string[]; minigame: string[] };
+    popular: string[];
+    modules: Array<{ id: string; downloads: number; flairs: string[] }>;
+  };
+  assert.ok(feed.collections.must_have.includes("1001"), "must_have contains mod-added post");
+  assert.ok(feed.collections.hi_res.includes("4001"), "hi_res contains mod-added post");
+  const glass = feed.modules.find((m) => m.id === "1001");
+  const spotify = feed.modules.find((m) => m.id === "4001");
+  assert.equal(glass?.downloads, 2, "two unique users counted once each");
+  assert.equal(spotify?.downloads, 1, "one unique ping counted once");
+  assert.equal(feed.popular[0], "1001", "highest download count ranks #1 in popular");
+
+  // /chart review summarizes every chart and popular counts
+  const review = await slash({
+    type: 2,
+    channel_id: "elsewhere",
+    data: { name: "chart", options: [{ name: "review", type: 1, options: [] }] },
+    member: { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] },
+  });
+  assert.ok(review.answer.includes("Store Charts Review"), "review header shown");
+  assert.ok(review.answer.includes("Liquid Glass"), "review includes curated & popular module");
+  assert.ok(review.answer.includes("2 downloads"), "review shows live download counts");
+
+  // /chart remove hides a module from its collection
+  const rem = await slash({
+    type: 2,
+    channel_id: "elsewhere",
+    data: { name: "chart", options: [{ name: "remove", type: 1, options: [{ name: "list", value: "must_have" }, { name: "post", value: "1001" }] }] },
+    member: { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] },
+  });
+  assert.ok(rem.answer.includes("Removed **Liquid Glass** from **Must have**"));
+
+  // /chart sync rebuilds and syncs existing discord flairs immediately
+  const synced = await slash({
+    type: 2,
+    channel_id: "elsewhere",
+    data: { name: "chart", options: [{ name: "sync", type: 1, options: [] }] },
+    member: { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] },
+  });
+  assert.ok(synced.answer.includes("Synced"), "sync confirms module and discord flair sync");
+
+  const afterRemove = (await (await call("/modules", member)).json()) as {
+    collections: { must_have: string[]; hi_res: string[]; minigame: string[] };
+  };
+  assert.ok(!afterRemove.collections.must_have.includes("1001"), "removed module is out of must_have");
+});
+
+test("subcategories come from the manifest, then discord flairs, then what the manifest brings", () => {
+  // the manifest's own word wins when the app knows that row
+  assert.equal(subcategoryOf("looks", ["Player"], {}, "whole app"), "theme");
+  // an unknown word falls back to the flairs
+  assert.equal(subcategoryOf("looks", ["Nav bar"], {}, "sparkly"), "bar");
+  // no word and no flair: the manifest's parts decide
+  assert.equal(subcategoryOf("looks", [], { player: {} }, null), "player");
+  assert.equal(subcategoryOf("looks", [], { look: {} }, null), "theme");
+  assert.equal(subcategoryOf("sources", ["Hi-Res"], {}, null), "stream");
+  assert.equal(subcategoryOf("audio_fx", ["Equalizer"], {}, null), "eq");
+  assert.equal(subcategoryOf("audio_fx", [], {}, null), "effects");
+  // lyrics and song info are their own rows under sources
+  assert.equal(subcategoryOf("lyrics", [], {}, null), "lyrics");
+  // tiles without rows have none
+  assert.equal(subcategoryOf("minigames", ["Player"], {}, "player"), null);
 });

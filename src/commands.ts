@@ -2,9 +2,21 @@
 
 import { attachmentsOf, bot, botWrite, looksHidden, textOf, type Attachment, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
-import { isZip, MaxZipBytes, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
+import { buildIndex, isZip, loadIndex, MaxZipBytes, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
 import { cleanTitle } from "./posts.ts";
-import { ChartSize, loadChart, saveChart } from "./chart.ts";
+import {
+  ChartSize,
+  CollectionKeys,
+  CollectionLabels,
+  loadChart,
+  loadCollections,
+  removeFromAllCharts,
+  resolveCollectionEntries,
+  saveChart,
+  saveCollections,
+  type CollectionKey,
+} from "./chart.ts";
+import { flushDownloads, loadDownloadCounts } from "./downloads.ts";
 import { deleteListing, dropPictures, isImage, loadListing, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
 import { isStaff } from "./permissions.ts";
@@ -65,6 +77,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   icon: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "icon")),
   unpublish,
   setchart: setChart,
+  chart: chartCommand,
   autoreply: autoReplyCommand,
 };
 
@@ -327,14 +340,11 @@ async function unpublish(event: Interaction, env: Env): Promise<Outcome> {
   await deleteListing(env, thread.id);
   await dropPictures(env, thread.id, picturesOf(old), []);
   await removePost(env, thread.id);
-  const chart = await loadChart(env);
-  if (chart.includes(thread.id)) {
-    await saveChart(env, chart.map((id) => (id === thread.id ? null : id)));
-  }
+  await removeFromAllCharts(env, thread.id);
   return { text: `Unpublished **${cleanTitle(thread.name)}**. It's off the store now.`, done: true };
 }
 
-// anyone with a chart role, the server's owner and its admins put a published post at one of the five spots of "best from community"
+// anyone with a chart role, the server's owner and its admins put a published post at one of the five spots of "top picks"
 async function setChart(event: Interaction, env: Env): Promise<Outcome> {
   if (!isStaff(event.member, env.CHART_ROLES)) return { text: "Only the chart keepers and the server's admins can change the chart." };
   const spot = Number(option(event, "lvl"));
@@ -346,17 +356,143 @@ async function setChart(event: Interaction, env: Env): Promise<Outcome> {
     await saveChart(env, chart);
     return { text: `Spot ${spot} on the chart is empty now.`, done: true };
   }
-  // a post link is .../channels/<server>/<post>, sometimes with a message after it; a bare id is the post itself
-  const postId = input.match(/discord(?:app)?\.com\/channels\/\d+\/(\d+)/)?.[1] ?? (/^\d+$/.test(input) ? input : null);
-  if (!postId) return { text: "Give me the module's post: its link, or its id." };
-  const thread = await bot<Thread>(env, `/channels/${postId}`).catch(() => null);
-  if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return { text: "That isn't a module post." };
-  if (!(await loadListing(env, thread.id))) return { text: "That post isn't in the store yet, so it can't go on the chart." };
+  const resolved = await resolvePublishedPost(input, event.channel_id, env);
+  if (typeof resolved === "string") return { text: resolved };
   // a module sits on the chart once, so putting it somewhere new clears its old spot
-  const next = chart.map((id) => (id === thread.id ? null : id));
-  next[spot - 1] = thread.id;
+  const next = chart.map((id) => (id === resolved.id ? null : id));
+  next[spot - 1] = resolved.id;
   await saveChart(env, next);
-  return { text: `**${cleanTitle(thread.name)}** is #${spot} on the chart.`, done: true };
+  return { text: `**${cleanTitle(resolved.name)}** is #${spot} on the chart.`, done: true };
+}
+
+// /chart add, remove, review and sync: mod-only controls for top picks, must have, hi-res, minigames and discord flair syncing
+async function chartCommand(event: Interaction, env: Env): Promise<Outcome> {
+  if (!isStaff(event.member, env.CHART_ROLES)) return { text: "Only mods, devs and the server's admins can manage store charts." };
+  const sub = event.data?.options?.[0];
+  const subVal = (name: string) => String(sub?.options?.find((o) => o.name === name)?.value ?? "").trim();
+  const subBool = (name: string) => {
+    const v = sub?.options?.find((o) => o.name === name)?.value;
+    return v === true || v === "true";
+  };
+  if (sub?.name === "review") return reviewCharts(env, subBool("public"));
+  if (sub?.name === "sync") return syncFlairsNow(env);
+
+  const list = subVal("list");
+  const postInput = subVal("post");
+  const resolved = await resolvePublishedPost(postInput, event.channel_id, env);
+  if (typeof resolved === "string") return { text: resolved };
+
+  if (list === "top_picks") {
+    const chart = await loadChart(env);
+    if (sub?.name === "remove") {
+      if (!chart.includes(resolved.id)) return { text: `**${cleanTitle(resolved.name)}** isn't on Top picks.` };
+      await saveChart(env, chart.map((id) => (id === resolved.id ? null : id)));
+      return { text: `Removed **${cleanTitle(resolved.name)}** from Top picks.`, done: true };
+    }
+    const rawSpot = subVal("spot");
+    const spot = rawSpot ? Number(rawSpot) : (chart.findIndex((id) => id === null) + 1);
+    if (!Number.isInteger(spot) || spot < 1 || spot > ChartSize) {
+      return { text: `Top picks is full (all ${ChartSize} spots are taken). Pass a \`spot\` from 1 to ${ChartSize} to replace one.` };
+    }
+    const next = chart.map((id) => (id === resolved.id ? null : id));
+    next[spot - 1] = resolved.id;
+    await saveChart(env, next);
+    return { text: `Added **${cleanTitle(resolved.name)}** to **Top picks** at #${spot}.`, done: true };
+  }
+
+  if (!isCollectionKey(list)) return { text: "Pick a chart: Top picks, Must have, Hi-Res or Minigames." };
+  const label = CollectionLabels[list];
+  const collections = await loadCollections(env);
+  const current = collections[list];
+  if (sub?.name === "add") {
+    const removed = current.removed.filter((id) => id !== resolved.id);
+    const added = current.added.includes(resolved.id) ? current.added : [...current.added, resolved.id];
+    collections[list] = { added, removed };
+    await saveCollections(env, collections);
+    return { text: `Added **${cleanTitle(resolved.name)}** to **${label}**.`, done: true };
+  }
+  if (sub?.name === "remove") {
+    const added = current.added.filter((id) => id !== resolved.id);
+    const removed = current.removed.includes(resolved.id) ? current.removed : [...current.removed, resolved.id];
+    collections[list] = { added, removed };
+    await saveCollections(env, collections);
+    return { text: `Removed **${cleanTitle(resolved.name)}** from **${label}** (stays hidden even if its Discord flair matches).`, done: true };
+  }
+  return { text: "Use `/chart add`, `/chart remove`, `/chart review` or `/chart sync`." };
+}
+
+function isCollectionKey(value: string): value is CollectionKey {
+  return (CollectionKeys as readonly string[]).includes(value);
+}
+
+// resolves a post link/id (or the current forum post when left blank) and confirms it's published in the store
+async function resolvePublishedPost(input: string, channelId: string | undefined, env: Env): Promise<Thread | string> {
+  const postId = input
+    ? input.match(/discord(?:app)?\.com\/channels\/\d+\/(\d+)/)?.[1] ?? (/^\d+$/.test(input) ? input : null)
+    : channelId ?? null;
+  if (!postId) return "Give me the module's post: its link, or its id.";
+  const thread = await bot<Thread>(env, `/channels/${postId}`).catch(() => null);
+  if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return "That isn't a module post.";
+  if (!(await loadListing(env, thread.id))) return "That post isn't in the store yet, so it can't go on the chart.";
+  return thread;
+}
+
+// summarizes every chart, collection and top download counts in one clean overview for mods
+async function reviewCharts(env: Env, isPublic: boolean): Promise<Outcome> {
+  const [index, chart, collections, counts] = await Promise.all([
+    loadIndex(env),
+    loadChart(env),
+    loadCollections(env),
+    loadDownloadCounts(env, true),
+  ]);
+  if (!index) return { text: "The store hasn't finished its first scan yet. Try `/chart sync`." };
+  const byId = new Map(index.modules.map((m) => [m.id, m]));
+  const nameOfId = (id: string) => byId.get(id)?.name ?? `Post ${id}`;
+
+  const sections: string[] = ["**Store Charts Review**"];
+
+  const topLines = chart.map((id, i) => `${i + 1}. ${id ? `**${nameOfId(id)}**` : "_(empty)_"}`);
+  sections.push(`**Top picks**\n${topLines.join("\n")}`);
+
+  const popular = [...index.modules]
+    .map((m) => ({ m, count: counts.get(m.id) ?? 0 }))
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8);
+  const popLines = popular.length
+    ? popular.map(({ m, count }, i) => `${i + 1}. **${m.name}** — ${count} download${count === 1 ? "" : "s"}`)
+    : ["_(no downloads recorded yet)_"];
+  sections.push(`**Popular (by downloads)**\n${popLines.join("\n")}`);
+
+  for (const key of CollectionKeys) {
+    const resolved = resolveCollectionEntries(key, index.modules, collections);
+    const hiddenCount = collections[key].removed.filter((id) => byId.has(id)).length;
+    const header = hiddenCount > 0 ? `**${CollectionLabels[key]}** (${resolved.length}, ${hiddenCount} hidden)` : `**${CollectionLabels[key]}** (${resolved.length})`;
+    const lines = resolved.length
+      ? resolved.slice(0, 8).map((entry, i) => `${i + 1}. **${nameOfId(entry.id)}** _(${entry.source})_`)
+      : ["_(empty)_"];
+    if (resolved.length > 8) lines.push(`_…and ${resolved.length - 8} more_`);
+    sections.push(`${header}\n${lines.join("\n")}`);
+  }
+
+  const flairs = (index.categories ?? []).length ? index.categories.join(", ") : "none";
+  sections.push(`**Synced Discord flairs:** ${flairs}`);
+
+  let text = sections.join("\n\n");
+  if (text.length > 1950) text = text.slice(0, 1947).trimEnd() + "…";
+  return { text, done: isPublic };
+}
+
+// runs an immediate full forum scan and download flush so Discord flair edits take effect right away
+async function syncFlairsNow(env: Env): Promise<Outcome> {
+  await flushDownloads(env);
+  const [index, collections] = await Promise.all([buildIndex(env), loadCollections(env)]);
+  const summary = CollectionKeys.map((key) => `${CollectionLabels[key]}: ${resolveCollectionEntries(key, index.modules, collections).length}`).join(" · ");
+  const flairs = index.categories.length ? index.categories.join(", ") : "none";
+  return {
+    text: `Synced **${index.modules.length}** published module${index.modules.length === 1 ? "" : "s"} and **${index.categories.length}** Discord flair${index.categories.length === 1 ? "" : "s"} (${flairs}).\n${summary}`,
+    done: true,
+  };
 }
 
 // saves the store page and clears out the pictures the change replaced

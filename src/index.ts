@@ -6,7 +6,8 @@ import type { Context, Env } from "./env.ts";
 import { buildIndex, isMochyPack, isZip, loadIndex, type FeedIndex, type FeedModule } from "./feed.ts";
 import { interaction } from "./interactions.ts";
 import type { Picture } from "./listing.ts";
-import { loadChart } from "./chart.ts";
+import { loadChart, loadCollections, resolveCollections } from "./chart.ts";
+import { allowDownloadPing, flushDownloads, loadDownloadCounts, recordDownload } from "./downloads.ts";
 import { signedByOfficialBuild } from "./official.ts";
 import { canView } from "./permissions.ts";
 import { forget, fromTokens, load, newSessionId, save, type Session } from "./session.ts";
@@ -58,14 +59,28 @@ export default {
         const assetBase = env.ASSETS && env.ASSETS_URL && (await assetsMigrated(env))
           ? env.ASSETS_URL.replace(/\/+$/, "")
           : url.origin;
-        const modules = listFor(index, session, assetBase);
+        const [savedChart, savedCollections, counts] = await Promise.all([
+          loadChart(env),
+          loadCollections(env),
+          loadDownloadCounts(env),
+        ]);
+        const modules = listFor(index, session, assetBase, counts);
         // only spots holding a module this person can see; the app keeps them in chart order
         const shown = new Set(modules.map((m) => m.id));
-        const chart = (await loadChart(env)).filter((id): id is string => !!id && shown.has(id));
-        return json({ updated: index.updated, me: me(session, env), chart, categories: index.categories ?? [], modules });
+        const chart = savedChart.filter((id): id is string => !!id && shown.has(id));
+        const visibleFeed = index.modules.filter((m) => shown.has(m.id));
+        const collections = resolveCollections(visibleFeed, savedCollections);
+        // popular ranks every visible module with recorded downloads, highest first (newest wins a tie)
+        const popular = modules
+          .filter((m) => m.downloads > 0)
+          .sort((a, b) => b.downloads - a.downloads || (b.updated ?? 0) - (a.updated ?? 0))
+          .map((m) => m.id);
+        return json({ updated: index.updated, me: me(session, env), chart, collections, popular, categories: index.categories ?? [], modules });
       }
       const zip = url.pathname.match(/^\/modules\/(\d+)\/zip$/);
-      if (request.method === "GET" && zip) return await download(zip[1], index, session, env, url.searchParams.get("item"));
+      if (request.method === "GET" && zip) return await download(zip[1], index, session, env, ctx, url.searchParams.get("item"));
+      const hit = url.pathname.match(/^\/modules\/(\d+)\/download$/);
+      if (request.method === "POST" && hit) return trackDownload(hit[1], index, session, env, ctx);
       return json({ error: "not_found" }, 404);
     } catch (e) {
       console.log(`${url.pathname} failed: ${(e as Error).stack ?? e}`);
@@ -76,6 +91,7 @@ export default {
   async scheduled(_event: unknown, env: Env, ctx: Context): Promise<void> {
     ctx.waitUntil(syncCommands(env));
     ctx.waitUntil(buildIndex(env));
+    ctx.waitUntil(flushDownloads(env).catch((e) => console.log(`couldn't flush download counts: ${(e as Error).message}`)));
     ctx.waitUntil(keepOnline(env));
     ctx.waitUntil(pruneExpired(env).catch((e) => console.log(`couldn't prune expired entries: ${(e as Error).message}`)));
     ctx.waitUntil(migrateBlobsToR2(env).catch((e) => console.log(`couldn't migrate blobs to r2: ${(e as Error).message}`)));
@@ -210,7 +226,7 @@ function lockedFor(module: FeedModule, index: FeedIndex, session: Session): bool
   return module.paid ? true : null;
 }
 
-function listFor(index: FeedIndex, session: Session, origin: string) {
+function listFor(index: FeedIndex, session: Session, origin: string, counts: Map<string, number>) {
   return index.modules.flatMap((m) => {
     const locked = lockedFor(m, index, session);
     if (locked === null) return [];
@@ -223,7 +239,11 @@ function listFor(index: FeedIndex, session: Session, origin: string) {
       author: m.author,
       description: m.listing.description || m.description,
       kind: m.kind,
+      category: m.category ?? null,
+      subcategory: m.subcategory ?? null,
       tags: m.tags,
+      flairs: m.flairs ?? m.tags,
+      downloads: counts.get(m.id) ?? 0,
       paid: m.paid,
       locked,
       install: m.listing.install ?? "zip",
@@ -250,8 +270,20 @@ function listFor(index: FeedIndex, session: Session, origin: string) {
   });
 }
 
+// lightweight counter ping for link and web modules (zip downloads are already counted on /zip with zero extra requests)
+function trackDownload(postId: string, index: FeedIndex, session: Session, env: Env, ctx: Context): Response {
+  if (!allowDownloadPing(session.userId)) return new Response(null, { status: 204 });
+  const module = index.modules.find((m) => m.id === postId);
+  if (!module) return json({ error: "not_found" }, 404);
+  const locked = lockedFor(module, index, session);
+  if (locked === null) return json({ error: "not_found" }, 404);
+  if (locked) return json({ error: "locked" }, 403);
+  recordDownload(env, ctx, postId, session.userId);
+  return json({ ok: true });
+}
+
 // the zip comes through here: discord's own file links run out after a day, so a fresh one is asked for every time
-async function download(postId: string, index: FeedIndex, session: Session, env: Env, item: string | null): Promise<Response> {
+async function download(postId: string, index: FeedIndex, session: Session, env: Env, ctx: Context, item: string | null): Promise<Response> {
   const module = index.modules.find((m) => m.id === postId);
   if (!module) return json({ error: "not_found" }, 404);
   const locked = lockedFor(module, index, session);
@@ -269,6 +301,7 @@ async function download(postId: string, index: FeedIndex, session: Session, env:
   if (!attachment) return json({ error: "gone" }, 410);
   const file = await fetch(attachment.url);
   if (!file.ok || !file.body) return json({ error: "gone" }, 502);
+  recordDownload(env, ctx, postId, session.userId);
   const contentType = isMochyPack(attachment) ? "application/octet-stream" : "application/zip";
   return new Response(file.body, {
     headers: {

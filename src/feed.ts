@@ -4,7 +4,7 @@ import { archivedThreads, attachmentsOf, bot, looksHidden, type Message, type Th
 import { forumsOf, type Env, type Forum } from "./env.ts";
 import { loadListing, type Listing } from "./listing.ts";
 import type { GuildFacts, Overwrite } from "./permissions.ts";
-import { cleanTitle, isPaid, kindOf, summary, text, type Kind } from "./posts.ts";
+import { categoryOf, cleanTitle, isPaid, kindOf, manifestFlairs, manifestSubcategory, subcategoryOf, summary, text, type Kind } from "./posts.ts";
 import { deleteBlob, deleteKey, getJson, listJsonByPrefix, putBlob, putJson } from "./store.ts";
 import { downloadModuleZip } from "./zip.ts";
 
@@ -21,6 +21,10 @@ export interface PostRead {
   description: string;
   // which of the manifest's parts it has, for working out its kind when the post has no tags
   hints: Record<string, boolean>;
+  // optional metadata from the zip's manifest.json, merged with discord's own forum flairs
+  category?: string | null;
+  subcategory?: string | null;
+  flairs?: string[];
   hasIcon: boolean;
   created: string | null;
   // null for a module published as a link or a web page
@@ -125,8 +129,19 @@ export async function refreshPost(env: Env, thread: Thread, read?: PostRead): Pr
   const known = index.modules.find((m) => m.id === thread.id && m.zip);
   const postRead = isLinked(listing) ? linkedRead(thread, listing) : read ?? known ?? (await readPost(env, thread));
   if (!postRead) return null;
-  const module = toModule(env, forum, tagsOf(await bot<Channel>(env, `/channels/${forum.id}`)), thread, postRead, listing);
+  const channel = await bot<Channel>(env, `/channels/${forum.id}`);
+  const tagNames = tagsOf(channel);
+  const module = toModule(env, forum, tagNames, thread, postRead, listing);
   index.modules = [...index.modules.filter((m) => m.id !== thread.id), module].sort(newestFirst);
+  // keep the store's category chips in step with discord's current forum flairs straight away
+  const forumTags = [...tagNames.values()];
+  if (forumsOf(env).length <= 1) {
+    index.categories = forumTags;
+  } else {
+    const merged = new Set(index.categories ?? []);
+    for (const name of forumTags) merged.add(name);
+    index.categories = [...merged];
+  }
   index.updated = Date.now();
   await putJson(env, "index", index);
   return module;
@@ -147,16 +162,34 @@ export async function removePost(env: Env, postId: string): Promise<void> {
 // tags and titles change without a new message, so they're always taken from the post as it is now
 function toModule(env: Env, forum: Forum, tagNames: Map<string, string>, thread: Thread, read: PostRead, listing: Listing): FeedModule {
   const tags = (thread.applied_tags ?? []).map((id) => tagNames.get(id)).filter((n): n is string => !!n);
+  const category = categoryOf(tags, thread.name, read.hints, read.category);
   return {
     ...read,
     listing,
     forum: forum.id,
     name: cleanTitle(thread.name),
     kind: kindOf(tags, thread.name, read.hints),
+    category,
+    // a flair edited in discord moves the module to its new row on the next scan, like its tags do
+    subcategory: subcategoryOf(category, tags, read.hints, read.subcategory),
     tags,
+    flairs: mergeFlairs(tags, read.flairs ?? []),
     paid: isPaid(tags, forum.paid),
     postUrl: `https://discord.com/channels/${env.GUILD_ID}/${thread.id}`,
   };
+}
+
+// discord's own forum flairs come first, then any extra manifest flairs without repeating a tag
+function mergeFlairs(tags: string[], own: string[]): string[] {
+  const seen = new Set(tags.map((t) => t.trim().toLowerCase()));
+  const out = [...tags];
+  for (const flair of own) {
+    const key = flair.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(flair.trim());
+  }
+  return out;
 }
 
 // a post with no zip of its own to read: a link, a web page, or a pack, whose zips are read when it's published
@@ -189,7 +222,7 @@ function newestFirst(a: FeedModule, b: FeedModule): number {
   return (b.created ?? "").localeCompare(a.created ?? "");
 }
 
-const ManifestParts = ["player", "glass", "look", "font", "pages", "base", "search", "stream", "lyrics"];
+const ManifestParts = ["player", "glass", "look", "font", "pages", "base", "search", "stream", "lyrics", "audio"];
 
 // a zip picked with /update, and when; it stays the post's module until the author posts a newer zip
 interface Pick {
@@ -234,6 +267,9 @@ async function readZip(env: Env, thread: Thread, zipMessage: Message, starter: M
     author: text(m.author, 80) ?? starter?.author.global_name ?? starter?.author.username ?? null,
     description: text(m.description, 300) ?? summary(starter?.content ?? ""),
     hints: Object.fromEntries(ManifestParts.map((part) => [part, m[part] != null])),
+    category: text(m.category, 40),
+    subcategory: manifestSubcategory(m.subcategory),
+    flairs: manifestFlairs(m.flairs),
     hasIcon: !!zip.icon,
     created: thread.thread_metadata?.create_timestamp ?? null,
     zip: { message: zipMessage.id, attachment: attachment.id, filename: attachment.filename, size: attachment.size },

@@ -21,7 +21,7 @@ export const CommandList: CommandInfo[] = [
     name: "publish",
     group: "Publishing",
     description: "Put your module in Mochy's store from a message, with an optional file message or link",
-    help: "puts your module (.zip or .mochypck) in the store from a message with a picture and description, plus an optional file message or module link.",
+    help: "puts your .zip or .mochypck in the store from a message with a picture and description, plus an optional module message/link.",
     takesMessage: true,
     options: [
       { name: "message", type: 3, required: true, description: "Message with description and banner picture (link or id)" },
@@ -32,21 +32,21 @@ export const CommandList: CommandInfo[] = [
     name: "publishlink",
     group: "Publishing",
     description: "Publish a module people add by link (GitHub and the like): a message with the link and a picture",
-    help: "the same, for a module people add by link (a GitHub project or a module's address). The message needs the link and a picture, and updates come from that link.",
+    help: "publishes a link module (GitHub etc.) from a message with the link and a picture.",
     takesMessage: true,
   },
   {
     name: "publishweb",
     group: "Publishing",
     description: "Publish a module as a web page the store opens: a message with the page's link and a picture",
-    help: "the same, for a module that lives on a web page. The message needs the page's link and a picture, and the store's button opens it.",
+    help: "publishes a web page module from a message with the link and a picture.",
     takesMessage: true,
   },
   {
     name: "modulepack",
     group: "Publishing",
     description: "Publish a pack of modules: a message with their .zip/.mochypck files or links and a picture",
-    help: "the same, for a pack: a message with several .zip / .mochypck files and links (GitHub and the like), and a picture. People add each one on its own from the pack's page.",
+    help: "publishes a pack of 2+ .zip/.mochypck files or links and a picture.",
     takesMessage: true,
   },
   {
@@ -94,8 +94,8 @@ export const CommandList: CommandInfo[] = [
   {
     name: "setchart",
     group: "The chart",
-    description: "Put a module at a spot from 1 to 5 in Best from community (chart keepers and admins)",
-    help: "puts a module's post at a spot from 1 to 5 in Best from community, at the top of the store. Write clear instead of a post to empty a spot. Only the chart keepers and the server's admins can use it.",
+    description: "Put a module at a spot from 1 to 5 in Top picks (mods, devs and admins)",
+    help: "sets spot 1–5 in Top picks, or `clear` to empty it (staff only).",
     takesMessage: false,
     options: [
       { name: "lvl", type: 4, required: true, min_value: 1, max_value: 5, description: "The spot, from 1 at the top to 5" },
@@ -103,10 +103,73 @@ export const CommandList: CommandInfo[] = [
     ],
   },
   {
+    name: "chart",
+    group: "The chart",
+    description: "Add/remove chart picks, review all charts, or sync Discord flairs (staff)",
+    help: "`add` or `remove` Top picks, Must have, Hi-Res or Minigames; `review` all charts; `sync` Discord flairs (staff only).",
+    takesMessage: false,
+    options: [
+      {
+        name: "add",
+        type: 1,
+        description: "Add a published module to a store chart or collection",
+        options: [
+          {
+            name: "list",
+            type: 3,
+            required: true,
+            description: "Which chart to add it to",
+            choices: [
+              { name: "Top picks", value: "top_picks" },
+              { name: "Must have", value: "must_have" },
+              { name: "Hi-Res", value: "hi_res" },
+              { name: "Minigames", value: "minigame" },
+            ],
+          },
+          { name: "post", type: 3, required: false, description: "The module's post link or id (leave empty inside the post)" },
+          { name: "spot", type: 4, required: false, min_value: 1, max_value: 5, description: "Spot 1 to 5 (only for Top picks; leave empty for the next open spot)" },
+        ],
+      },
+      {
+        name: "remove",
+        type: 1,
+        description: "Remove a module from a store chart or collection (overrides its Discord flair too)",
+        options: [
+          {
+            name: "list",
+            type: 3,
+            required: true,
+            description: "Which chart to remove it from",
+            choices: [
+              { name: "Top picks", value: "top_picks" },
+              { name: "Must have", value: "must_have" },
+              { name: "Hi-Res", value: "hi_res" },
+              { name: "Minigames", value: "minigame" },
+            ],
+          },
+          { name: "post", type: 3, required: false, description: "The module's post link or id (leave empty inside the post)" },
+        ],
+      },
+      {
+        name: "review",
+        type: 1,
+        description: "Review every chart (Top picks, Popular, Must have, Hi-Res, Minigames)",
+        options: [
+          { name: "public", type: 5, required: false, description: "True to post the review in this channel for everyone" },
+        ],
+      },
+      {
+        name: "sync",
+        type: 1,
+        description: "Sync all modules and collections with Discord's current forum flairs right now",
+      },
+    ],
+  },
+  {
     name: "autoreply",
     group: "Auto replies",
     description: "Auto reply to a word or phrase, remove one, or list them all (mods and devs)",
-    help: "`add` a trigger and up to 10 replies (I pick one at random), exact or anywhere in a message; `remove` or `list` them. Mods, devs and admins only.",
+    help: "`add` a trigger with up to 10 random replies (exact or anywhere); `remove` or `list` them (staff only).",
     takesMessage: false,
     options: [
       {
