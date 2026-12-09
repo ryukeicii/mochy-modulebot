@@ -1,7 +1,7 @@
 // whether a member can see a channel, worked out the way discord does it, so "can see the paid forum" means the same here as in discord; and who counts as staff
 
 const ViewChannel = 1n << 10n;
-const Administrator = 1n << 3n;
+export const Administrator = 1n << 3n;
 
 export interface Role {
   id: string;

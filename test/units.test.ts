@@ -1,9 +1,10 @@
-// the pieces that don't need discord: reading a module zip, the permission maths, turning a post into a card, and matching auto replies
+// the pieces that don't need discord: reading a module zip, the permission maths, turning a post into a card, matching auto replies and reading mod durations
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileAutoReplies, findAutoReply, type AutoReply } from "../src/autoreply.ts";
+import { describeSpan, inWords, ordinal, parseDuration } from "../src/duration.ts";
 import { isMochyPackBytes, packManifest, readMochyPackHead } from "../src/pack.ts";
 import { canView } from "../src/permissions.ts";
 import { cleanTitle, isPaid, kindOf } from "../src/posts.ts";
@@ -143,4 +144,28 @@ test("auto replies match whole words, exact ones only the whole message, longest
   assert.equal(answer("so how to   install it?"), "how to install");
   assert.equal(answer("install?"), "install");
   assert.equal(answer("learning c++ now"), "c++", "symbols in a trigger are taken as they are");
+});
+
+test("mod durations read the way people type them and come back in words", () => {
+  const minute = 60_000;
+  assert.equal(parseDuration("30m"), 30 * minute);
+  assert.equal(parseDuration("5min"), 5 * minute);
+  assert.equal(parseDuration("2h"), 120 * minute);
+  assert.equal(parseDuration("1d12h"), 36 * 60 * minute);
+  assert.equal(parseDuration("1 day and 2 hours"), 26 * 60 * minute);
+  assert.equal(parseDuration("2w"), 14 * 24 * 60 * minute);
+  assert.equal(parseDuration("1mo"), 30 * 24 * 60 * minute, "mo is months, not minutes");
+  assert.equal(parseDuration("Forever"), "forever");
+  assert.equal(parseDuration("perm"), "forever");
+  assert.equal(parseDuration("30"), null, "a bare number could mean anything");
+  assert.equal(parseDuration("soon"), null);
+  assert.equal(parseDuration("2h soon"), null, "nothing left unread");
+  assert.equal(parseDuration("0m"), null);
+  assert.equal(inWords(30 * minute), "30 minutes");
+  assert.equal(inWords(36 * 60 * minute), "1 day and 12 hours");
+  assert.equal(inWords(14 * 24 * 60 * minute), "2 weeks");
+  assert.equal(inWords(25 * 60 * minute + minute), "1 day, 1 hour and 1 minute");
+  assert.equal(describeSpan(3 * 24 * 60 * minute), "for 3 days");
+  assert.equal(describeSpan("forever"), "forever");
+  assert.deepEqual([1, 2, 3, 4, 11, 21, 22, 112].map(ordinal), ["first", "second", "third", "4th", "11th", "21st", "22nd", "112th"]);
 });

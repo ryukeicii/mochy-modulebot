@@ -32,13 +32,13 @@ async function json<T>(response: Response): Promise<T> {
 
 export const bot = <T>(env: Env, path: string) => call(path, `Bot ${env.BOT_TOKEN}`).then((r) => json<T>(r));
 
-// changes something as the bot, like handing someone a role or syncing slash commands
-export async function botWrite(env: Env, method: string, path: string, body?: unknown): Promise<void> {
-  const init: RequestInit = body === undefined
-    ? { method }
-    : { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
-  const response = await call(path, `Bot ${env.BOT_TOKEN}`, init);
+// changes something as the bot, like handing someone a role or syncing slash commands; the reason shows in the server's audit log
+export async function botWrite<T = void>(env: Env, method: string, path: string, body?: unknown, reason?: string): Promise<T> {
+  const headers: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
+  if (reason) headers["X-Audit-Log-Reason"] = encodeURIComponent(reason.slice(0, 400));
+  const response = await call(path, `Bot ${env.BOT_TOKEN}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   if (!response.ok) throw new DiscordError(response.status, await response.text());
+  return (response.status === 204 ? undefined : await response.json().catch(() => undefined)) as T;
 }
 
 export const asUser = (token: string, path: string) => call(path, `Bearer ${token}`);
