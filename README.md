@@ -38,9 +38,21 @@ something's wrong, only you see why.
 | `/setchart` | `lvl` 1 to 5 and a published post (its link or id, or `clear`): puts that module at that spot in the store's "Top picks". Only members with a role in `CHART_ROLES`, the server's owner and its admins can use it. |
 | `/chart` | Mods, devs and admins only: `add` or `remove` a published post on Top picks, Must have, Hi-Res or Minigames (removing overrides a matching Discord flair); `review` every chart and top Popular download counts; `sync` immediately with Discord's current forum flairs. |
 | `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Fill in `reply2` to `reply10` too and each answer picks one at random. Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 3 seconds, and bots never get an answer. Only members with a role in `CHART_ROLES` (the mods and devs), the server's owner and its admins can use it. |
+| `/ban` | `user`, `duration` (`30m`, `2h`, `3d`, `1w` or `forever`), `reason` and an optional `deletemessage`. DMs them first (one of a few random "Oooopsieee, you got banned..." lines, since a banned person can't be DMed), then bans. A timed ban is lifted by the cron, so up to 10 minutes late. Works on someone who already left too (paste their id). |
+| `/unban` | Lifts a ban early, with an optional reason for the log. |
+| `/mute` | `user`, `duration` up to 28 days and `reason`: a Discord timeout, which Discord lifts by itself, and a random DM. |
+| `/unmute` | Lifts a mute early. |
+| `/warn` | `user` and `reason`. The first warning mutes for 30 minutes, the second bans for 3 days, the third and every one after bans for good; the DM says which warning it is and what happens. Warnings never run out. |
+| `/warnings`, `/unwarn` | List someone's warnings, or take back their latest one (a mute or ban it brought stays). |
+| `/lock`, `/unlock` | Only staff can talk in a text, announcement or forum channel (this one, or the one picked), until `/unlock` or an optional `duration` runs out. The old permissions come back exactly as they were. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
 | `/help` | Lists every command and what it does, only for whoever asked. |
+
+The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES`, the server's owner and its admins,
+and only whoever ran them sees the answer. Nobody can use them on the owner or an admin, and mods can't use them on other
+staff or on anyone whose top role is as high as theirs. Each one writes a line in `#mochy-ban-log`, which the bot makes
+(visible only to staff) the first time it needs it.
 
 Every command's name, its short line in Discord and its line in `/help` live in `src/catalog.ts`, which `npm run register`
 reads too, so a new command goes there first.
@@ -61,7 +73,7 @@ answers that it can't see what's in messages, Message Content Intent is off in t
    - **OAuth2:** copy the client id and client secret, and add the redirect `https://<your worker>/callback`.
    - **Invite the bot** to Mochy's Bar with the `bot` and `applications.commands` scopes and *View Channels*, *Read Message
      History*, *Send Messages in Threads* and *Manage Roles*, and make sure it can see every module forum, the paid ones included. Drag the bot's role
-     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`/`.mochypck`. Auto replies also need *Send Messages* in every channel they should answer in.
+     above the publisher role (`PUBLISHER_ROLE`), or it can't hand that one out. *Send Messages in Threads* lets the bot reply with one-click Publish/Update buttons when a maker posts a new module or uploads a new `.zip`/`.mochypck`. Auto replies also need *Send Messages* in every channel they should answer in. The mod commands need *Ban Members*, *Timeout Members* and *Manage Channels* (to make `#mochy-ban-log`), with the bot's role above everyone it should act on.
 2. **The worker.**
    ```
    npm install
@@ -120,4 +132,4 @@ Every call but `/login`, `/callback`, `/icons/<post>`, `/pictures/...` and `/int
 ## Tests
 
 `npm test` (Node 23 or newer, which runs TypeScript as is). They read a small stand-in module zip, check the permission maths, and run
-the whole worker against a pretend Discord: signing in, the cron, the list, the paid lock, the downloads, the store commands, `/autoreply`, `/whatis`, `/src` and `/help`; and the online connection, auto replies included, against a pretend gateway.
+the whole worker against a pretend Discord: signing in, the cron, the list, the paid lock, the downloads, the store commands, `/autoreply`, the mod commands, `/whatis`, `/src` and `/help`; and the online connection, auto replies included, against a pretend gateway.

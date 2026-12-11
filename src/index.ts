@@ -5,6 +5,8 @@ import { attachmentsOf, bot, botWrite, tokens, type Message } from "./discord.ts
 import type { Context, Env } from "./env.ts";
 import { buildIndex, isMochyPack, isZip, loadIndex, type FeedIndex, type FeedModule } from "./feed.ts";
 import { interaction } from "./interactions.ts";
+import { liftEndedLocks } from "./lock.ts";
+import { liftEndedBans } from "./moderation.ts";
 import type { Picture } from "./listing.ts";
 import { loadChart, loadCollections, resolveCollections } from "./chart.ts";
 import { allowDownloadPing, flushDownloads, loadDownloadCounts, recordDownload } from "./downloads.ts";
@@ -95,6 +97,9 @@ export default {
     ctx.waitUntil(keepOnline(env));
     ctx.waitUntil(pruneExpired(env).catch((e) => console.log(`couldn't prune expired entries: ${(e as Error).message}`)));
     ctx.waitUntil(migrateBlobsToR2(env).catch((e) => console.log(`couldn't migrate blobs to r2: ${(e as Error).message}`)));
+    // temp bans and timed locks end here, so they can be up to 10 minutes late
+    ctx.waitUntil(liftEndedBans(env).catch((e) => console.log(`couldn't lift ended bans: ${(e as Error).message}`)));
+    ctx.waitUntil(liftEndedLocks(env).catch((e) => console.log(`couldn't lift ended locks: ${(e as Error).message}`)));
   },
 };
 

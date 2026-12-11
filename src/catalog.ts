@@ -201,6 +201,113 @@ export const CommandList: CommandInfo[] = [
       { name: "list", type: 1, description: "Show every auto reply" },
     ],
   },
+  {
+    name: "ban",
+    group: "Moderation",
+    description: "Banning naughty peeps",
+    help: "bans someone for a while or forever and DMs them why.",
+    takesMessage: false,
+    options: [
+      { name: "user", type: 6, required: true, description: "Who to ban. Paste their user id if they already left" },
+      { name: "duration", type: 3, required: true, max_length: 40, description: "How long: 30m, 2h, 3d, 1w, or forever" },
+      { name: "reason", type: 3, required: true, max_length: 400, description: "Why. They see this in their DM" },
+      {
+        name: "deletemessage",
+        type: 4,
+        required: false,
+        description: "Also delete what they sent recently",
+        choices: [
+          { name: "Don't delete any", value: 0 },
+          { name: "Last hour", value: 3600 },
+          { name: "Last 6 hours", value: 21600 },
+          { name: "Last day", value: 86400 },
+          { name: "Last 3 days", value: 259200 },
+          { name: "Last week", value: 604800 },
+        ],
+      },
+    ],
+  },
+  {
+    name: "unban",
+    group: "Moderation",
+    description: "Let a banned peep back in (mods and devs)",
+    help: "lifts a ban early.",
+    takesMessage: false,
+    options: [
+      { name: "user", type: 6, required: true, description: "Who to unban. Paste their user id if they don't show up" },
+      { name: "reason", type: 3, required: false, max_length: 400, description: "Optional: why, for the ban log" },
+    ],
+  },
+  {
+    name: "mute",
+    group: "Moderation",
+    description: "Muting naughty peeps for a while (mods and devs)",
+    help: "times someone out for up to 28 days and DMs them why.",
+    takesMessage: false,
+    options: [
+      { name: "user", type: 6, required: true, description: "Who to mute" },
+      { name: "duration", type: 3, required: true, max_length: 40, description: "How long, up to 28 days: 10m, 1h, 1d" },
+      { name: "reason", type: 3, required: true, max_length: 400, description: "Why. They see this in their DM" },
+    ],
+  },
+  {
+    name: "unmute",
+    group: "Moderation",
+    description: "Let a muted peep talk again (mods and devs)",
+    help: "lifts a mute early.",
+    takesMessage: false,
+    options: [
+      { name: "user", type: 6, required: true, description: "Who to unmute" },
+      { name: "reason", type: 3, required: false, max_length: 400, description: "Optional: why, for the ban log" },
+    ],
+  },
+  {
+    name: "warn",
+    group: "Moderation",
+    description: "Warn a naughty peep: 1st mutes 30 min, 2nd bans 3 days, 3rd bans for good",
+    help: "warns someone and DMs them; each warning steps up.",
+    takesMessage: false,
+    options: [
+      { name: "user", type: 6, required: true, description: "Who to warn" },
+      { name: "reason", type: 3, required: true, max_length: 400, description: "Why. They see this in their DM" },
+    ],
+  },
+  {
+    name: "warnings",
+    group: "Moderation",
+    description: "See someone's warnings (mods and devs)",
+    help: "lists someone's warnings.",
+    takesMessage: false,
+    options: [{ name: "user", type: 6, required: true, description: "Whose warnings" }],
+  },
+  {
+    name: "unwarn",
+    group: "Moderation",
+    description: "Take back someone's latest warning (mods and devs)",
+    help: "takes back the latest warning.",
+    takesMessage: false,
+    options: [{ name: "user", type: 6, required: true, description: "Whose latest warning to take back" }],
+  },
+  {
+    name: "lock",
+    group: "Moderation",
+    description: "Lock a channel so only staff can talk (mods and devs)",
+    help: "locks a channel so only staff can talk.",
+    takesMessage: false,
+    options: [
+      { name: "channel", type: 7, required: false, channel_types: [0, 5, 15], description: "Optional: which channel (leave empty for this one)" },
+      { name: "duration", type: 3, required: false, max_length: 40, description: "Optional: how long, like 30m or 2h (leave empty to lock until /unlock)" },
+      { name: "reason", type: 3, required: false, max_length: 400, description: "Optional: why, shown in the channel" },
+    ],
+  },
+  {
+    name: "unlock",
+    group: "Moderation",
+    description: "Unlock a locked channel (mods and devs)",
+    help: "unlocks a channel.",
+    takesMessage: false,
+    options: [{ name: "channel", type: 7, required: false, channel_types: [0, 5, 15], description: "Optional: which channel (leave empty for this one)" }],
+  },
   { name: "whatis", group: "Everything else", description: "What Mochy modules are, and how to make one", help: "links the module guide.", takesMessage: false },
   { name: "src", group: "Everything else", description: "Where this bot's code lives", help: "links this bot's code.", takesMessage: false },
   { name: "disgrace", group: "Everything else", description: "Watch the robot have a very bad day", help: "the robot's bad day.", takesMessage: false, ownerOnly: true },
@@ -224,11 +331,18 @@ export function commandPayloads() {
   }));
 }
 
+// groups /help squeezes into one line, so the whole list still fits in one discord message
+const FoldedGroups: Record<string, string> = {
+  Moderation: "Staff only, and only you see the answers. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
+};
+
 // the commands under their groups, with how to point at a message and who may change a post
 export function helpText(): string {
   const groups = [...new Set(CommandList.map((c) => c.group))];
   const sections = groups.map((group) => {
-    const lines = CommandList.filter((c) => c.group === group && !c.ownerOnly).map((c) => `\`/${c.name}\` ${c.help}`);
+    const commands = CommandList.filter((c) => c.group === group && !c.ownerOnly);
+    if (FoldedGroups[group]) return `**${group}**\n${commands.map((c) => `\`/${c.name}\``).join(", ")}. ${FoldedGroups[group]}`;
+    const lines = commands.map((c) => `\`/${c.name}\` ${c.help}`);
     return [`**${group}**`, ...lines].join("\n");
   });
   return [

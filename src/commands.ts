@@ -22,6 +22,8 @@ import { putBlob } from "./store.ts";
 import { isStaff } from "./permissions.ts";
 import { downloadModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
+import { lockCommand, unlockCommand } from "./lock.ts";
+import { banCommand, muteCommand, unbanCommand, unmuteCommand, unwarnCommand, warnCommand, warningsCommand } from "./moderation.ts";
 
 // mods can change anyone's post: administrator, manage messages or manage threads
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
@@ -39,8 +41,14 @@ export interface Interaction {
   token: string;
   channel_id?: string;
   message?: { id: string };
-  data?: { name?: string; custom_id?: string; options?: InteractionOption[] };
-  member?: { user: { id: string }; permissions: string; roles?: string[] };
+  data?: { name?: string; custom_id?: string; options?: InteractionOption[]; resolved?: Resolved };
+  member?: { user: { id: string; username?: string; global_name?: string | null }; nick?: string | null; permissions: string; roles?: string[] };
+}
+
+// the people a user option points at; members only for those still in the server
+export interface Resolved {
+  users?: Record<string, { id: string; username: string; global_name?: string | null }>;
+  members?: Record<string, { roles: string[]; nick?: string | null; communication_disabled_until?: string | null }>;
 }
 
 // a subcommand carries its own options; focused marks what someone is typing into for autocomplete
@@ -79,6 +87,15 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   setchart: setChart,
   chart: chartCommand,
   autoreply: autoReplyCommand,
+  ban: banCommand,
+  unban: unbanCommand,
+  mute: muteCommand,
+  unmute: unmuteCommand,
+  warn: warnCommand,
+  warnings: warningsCommand,
+  unwarn: unwarnCommand,
+  lock: lockCommand,
+  unlock: unlockCommand,
 };
 
 function option(event: Interaction, name: string): string {
