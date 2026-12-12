@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker from "../src/index.ts";
 import type { AutoReply } from "../src/autoreply.ts";
-import { CommandList } from "../src/catalog.ts";
+import { commandPayloads, CommandList } from "../src/catalog.ts";
 import type { D1, D1Statement, Env, R2Bucket } from "../src/env.ts";
 import { assetsMigrated, BlobChunkBytes, deleteBlob, deleteKey, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
 import { flushDownloads, resetDownloadsForTest } from "../src/downloads.ts";
@@ -1258,4 +1258,20 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("short names like /b, /ub and /uw run the real mod commands, dropdowns included", async () => {
+  const payloads = commandPayloads() as Array<{ name: string; description: string; options?: unknown[] }>;
+  const named = (name: string) => payloads.find((c) => c.name === name);
+  for (const [short, full] of [["b", "ban"], ["m", "mute"], ["w", "warn"], ["ub", "revokeban"], ["uban", "revokeban"], ["unban", "revokeban"], ["um", "revokemute"], ["umute", "revokemute"], ["unmute", "revokemute"], ["uw", "revokewarn"], ["uwarn", "revokewarn"], ["unwarn", "revokewarn"]]) {
+    assert.deepEqual(named(short)?.options, named(full)?.options, `/${short} takes what /${full} takes`);
+    assert.match(named(short)?.description ?? "", new RegExp(`\\(short for /${full}\\)$`));
+  }
+  const junior = { user: { id: "junior" }, permissions: "0", roles: ["junior-role"] };
+  const keeper = { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] };
+  assert.equal((await slash({ type: 2, channel_id: "c", data: { name: "b", options: [] }, member: junior })).answer, "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.");
+  assert.equal((await slash({ type: 2, channel_id: "c", data: { name: "ub", options: [] }, member: junior })).answer, "Junior mods can't revoke bans. Ask a mod.");
+  await putJson(env, "warns:someone", [{ reason: "loud", by: "keeper", at: 0 }]);
+  const typing = await slash({ type: 4, data: { name: "uw", options: [{ name: "user", value: "someone" }, { name: "warning", value: "", focused: true }] }, member: keeper });
+  assert.deepEqual(typing.data.choices, [{ name: "1. loud (1970-01-01)", value: 1 }]);
 });

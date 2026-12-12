@@ -14,6 +14,8 @@ export interface CommandInfo {
   options?: unknown[];
   // only the server's owner may run it; discord hides it from everyone else, and /help leaves it out
   ownerOnly?: boolean;
+  // shorter names that run the same command, like /b for /ban; each shows in discord as a command of its own
+  aliases?: string[];
 }
 
 export const CommandList: CommandInfo[] = [
@@ -203,6 +205,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "ban",
+    aliases: ["b"],
     group: "Moderation",
     description: "Banning naughty peeps",
     help: "bans someone for a while or forever and DMs them why.",
@@ -229,6 +232,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "revokeban",
+    aliases: ["uban", "unban", "ub"],
     group: "Moderation",
     description: "Let a banned peep back in, picked from the list of bans (mods)",
     help: "lifts a ban early.",
@@ -240,6 +244,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "mute",
+    aliases: ["m"],
     group: "Moderation",
     description: "Muting naughty peeps for a while (mods)",
     help: "times someone out for up to 28 days and DMs them why.",
@@ -252,6 +257,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "revokemute",
+    aliases: ["umute", "unmute", "um"],
     group: "Moderation",
     description: "Let a muted peep talk again (mods)",
     help: "lifts a mute early.",
@@ -263,6 +269,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "warn",
+    aliases: ["w"],
     group: "Moderation",
     description: "Warn a naughty peep: 1st mutes 30 min, 2nd bans 3 days, 3rd bans for good",
     help: "warns someone and DMs them; each warning steps up.",
@@ -282,6 +289,7 @@ export const CommandList: CommandInfo[] = [
   },
   {
     name: "revokewarn",
+    aliases: ["uwarn", "unwarn", "uw"],
     group: "Moderation",
     description: "Take back one of someone's warnings, picked from a list (mods)",
     help: "takes back a warning.",
@@ -318,9 +326,16 @@ export const CommandList: CommandInfo[] = [
   { name: "help", group: "Everything else", description: "What every command does", help: "shows this list.", takesMessage: false },
 ];
 
-// discord's slash command payloads, shared by register.ts and the worker's own auto-sync
+const AliasOf = new Map(CommandList.flatMap((c) => (c.aliases ?? []).map((alias) => [alias, c.name] as const)));
+
+// the real name behind a short one, so /b runs /ban
+export function commandNamed(name: string): string {
+  return AliasOf.get(name) ?? name;
+}
+
+// discord's slash command payloads, shared by register.ts and the worker's own auto-sync; a short name is the same command again
 export function commandPayloads() {
-  return CommandList.map((c) => ({
+  return CommandList.flatMap((c) => [c, ...(c.aliases ?? []).map((alias) => ({ ...c, name: alias, description: `${c.description} (short for /${c.name})`.slice(0, 100) }))]).map((c) => ({
     type: 1,
     name: c.name,
     description: c.description,
@@ -336,7 +351,7 @@ export function commandPayloads() {
 
 // groups /help squeezes into one line, so the whole list still fits in one discord message
 const FoldedGroups: Record<string, string> = {
-  Moderation: "Mods only; junior mods ban only through /warn. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
+  Moderation: "Mods only; junior mods ban only through /warn. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good. Shortcuts: /b, /m, /w, /ub, /um, /uw.",
 };
 
 // the commands under their groups, with how to point at a message and who may change a post

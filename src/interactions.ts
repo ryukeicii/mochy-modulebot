@@ -1,7 +1,7 @@
 // discord's slash commands reach the worker here: the signature check, the "thinking..." and the answer once the command is done
 
 import { autoReplyChoices } from "./autoreply.ts";
-import { helpText } from "./catalog.ts";
+import { commandNamed, helpText } from "./catalog.ts";
 import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { deleteReply, editReply, followUp } from "./discord.ts";
@@ -39,6 +39,8 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   if (!(await signedByDiscord(request, body, env.PUBLIC_KEY))) return new Response("bad signature", { status: 401 });
   const event = JSON.parse(body) as Interaction;
   if (event.type === Ping) return reply({ type: Pong });
+  // a short name like /b runs as /ban from here on, its dropdowns included
+  if (event.data?.name) event.data.name = commandNamed(event.data.name);
   const suggest = event.type === Autocomplete ? Suggestions[event.data?.name ?? ""] : undefined;
   if (suggest) return reply({ type: Choices, data: { choices: await suggest(event, env).catch(() => []) } });
   const quick = event.type === Command ? Quick[event.data?.name ?? ""] : undefined;
