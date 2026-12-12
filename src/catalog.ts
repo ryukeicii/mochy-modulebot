@@ -228,20 +228,20 @@ export const CommandList: CommandInfo[] = [
     ],
   },
   {
-    name: "unban",
+    name: "revokeban",
     group: "Moderation",
-    description: "Let a banned peep back in (mods and devs)",
+    description: "Let a banned peep back in, picked from the list of bans (mods)",
     help: "lifts a ban early.",
     takesMessage: false,
     options: [
-      { name: "user", type: 6, required: true, description: "Who to unban. Paste their user id if they don't show up" },
+      { name: "user", type: 3, required: true, autocomplete: true, description: "Who to let back in: pick from the list, or paste their id" },
       { name: "reason", type: 3, required: false, max_length: 400, description: "Optional: why, for the ban log" },
     ],
   },
   {
     name: "mute",
     group: "Moderation",
-    description: "Muting naughty peeps for a while (mods and devs)",
+    description: "Muting naughty peeps for a while (mods)",
     help: "times someone out for up to 28 days and DMs them why.",
     takesMessage: false,
     options: [
@@ -251,9 +251,9 @@ export const CommandList: CommandInfo[] = [
     ],
   },
   {
-    name: "unmute",
+    name: "revokemute",
     group: "Moderation",
-    description: "Let a muted peep talk again (mods and devs)",
+    description: "Let a muted peep talk again (mods)",
     help: "lifts a mute early.",
     takesMessage: false,
     options: [
@@ -275,23 +275,26 @@ export const CommandList: CommandInfo[] = [
   {
     name: "warnings",
     group: "Moderation",
-    description: "See someone's warnings (mods and devs)",
+    description: "See someone's warnings (mods)",
     help: "lists someone's warnings.",
     takesMessage: false,
     options: [{ name: "user", type: 6, required: true, description: "Whose warnings" }],
   },
   {
-    name: "unwarn",
+    name: "revokewarn",
     group: "Moderation",
-    description: "Take back someone's latest warning (mods and devs)",
-    help: "takes back the latest warning.",
+    description: "Take back one of someone's warnings, picked from a list (mods)",
+    help: "takes back a warning.",
     takesMessage: false,
-    options: [{ name: "user", type: 6, required: true, description: "Whose latest warning to take back" }],
+    options: [
+      { name: "user", type: 6, required: true, description: "Whose warning" },
+      { name: "warning", type: 4, required: false, min_value: 1, autocomplete: true, description: "Which one: pick from the list (leave empty for the latest)" },
+    ],
   },
   {
     name: "lock",
     group: "Moderation",
-    description: "Lock a channel so only staff can talk (mods and devs)",
+    description: "Lock a channel so only staff can talk (mods)",
     help: "locks a channel so only staff can talk.",
     takesMessage: false,
     options: [
@@ -303,7 +306,7 @@ export const CommandList: CommandInfo[] = [
   {
     name: "unlock",
     group: "Moderation",
-    description: "Unlock a locked channel (mods and devs)",
+    description: "Unlock a locked channel (mods)",
     help: "unlocks a channel.",
     takesMessage: false,
     options: [{ name: "channel", type: 7, required: false, channel_types: [0, 5, 15], description: "Optional: which channel (leave empty for this one)" }],
@@ -333,7 +336,7 @@ export function commandPayloads() {
 
 // groups /help squeezes into one line, so the whole list still fits in one discord message
 const FoldedGroups: Record<string, string> = {
-  Moderation: "Staff only, and only you see the answers. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
+  Moderation: "Mods only, and only you see the answers. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
 };
 
 // the commands under their groups, with how to point at a message and who may change a post

@@ -38,18 +38,18 @@ something's wrong, only you see why.
 | `/setchart` | `lvl` 1 to 5 and a published post (its link or id, or `clear`): puts that module at that spot in the store's "Top picks". Only members with a role in `CHART_ROLES`, the server's owner and its admins can use it. |
 | `/chart` | Mods, devs and admins only: `add` or `remove` a published post on Top picks, Must have, Hi-Res or Minigames (removing overrides a matching Discord flair); `review` every chart and top Popular download counts; `sync` immediately with Discord's current forum flairs. |
 | `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Fill in `reply2` to `reply10` too and each answer picks one at random. Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 3 seconds, and bots never get an answer. Only members with a role in `CHART_ROLES` (the mods and devs), the server's owner and its admins can use it. |
-| `/ban` | `user`, `duration` (`30m`, `2h`, `3d`, `1w` or `forever`), `reason` and an optional `deletemessage`. DMs them first (one of a few random "Oooopsieee, you got banned..." lines, since a banned person can't be DMed), then bans. A timed ban is lifted by the cron, so up to 10 minutes late. Works on someone who already left too (paste their id). |
-| `/unban` | Lifts a ban early, with an optional reason for the log. |
+| `/ban` | `user`, `duration` (`30m`, `2h`, `3d`, `1w` or `forever`), `reason` and an optional `deletemessage`. DMs them first (one of a few random "Oooopsieee, you got banned..." lines, since a banned person can't be DMed), then bans, and says "**X** was banned by moderator **Y** because Z" in the channel the command ran in. A timed ban is lifted by the cron, so up to 10 minutes late. Works on someone who already left too (paste their id). |
+| `/revokeban` | Lifts a ban early: its `user` box is a dropdown of everyone banned that narrows as you type (or paste an id). Optional reason for the log. |
 | `/mute` | `user`, `duration` up to 28 days and `reason`: a Discord timeout, which Discord lifts by itself, and a random DM. |
-| `/unmute` | Lifts a mute early. |
-| `/warn` | `user` and `reason`. The first warning mutes for 30 minutes, the second bans for 3 days, the third and every one after bans for good; the DM says which warning it is and what happens. Warnings never run out. |
-| `/warnings`, `/unwarn` | List someone's warnings, or take back their latest one (a mute or ban it brought stays). |
+| `/revokemute` | Lifts a mute early. |
+| `/warn` | `user` and `reason`. The first warning mutes for 30 minutes, the second bans for 3 days, the third and every one after bans for good; the DM says which warning it is and what happens, and a warning that bans is said in the channel like `/ban`. Warnings never run out. |
+| `/warnings`, `/revokewarn` | List someone's warnings, or take one back, picked from a dropdown of their warnings (the latest when left empty). A mute or ban it brought stays. |
 | `/lock`, `/unlock` | Only staff can talk in a text, announcement or forum channel (this one, or the one picked), until `/unlock` or an optional `duration` runs out. The old permissions come back exactly as they were. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
 | `/help` | Lists every command and what it does, only for whoever asked. |
 
-The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES`, the server's owner and its admins,
+The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES` or `MOD_ROLES` (the junior mods), the server's owner and its admins,
 and only whoever ran them sees the answer. Nobody can use them on the owner or an admin, and mods can't use them on other
 staff or on anyone whose top role is as high as theirs. Each one writes a line in `#mochy-ban-log`, which the bot makes
 (visible only to staff) the first time it needs it.

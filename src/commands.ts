@@ -23,7 +23,8 @@ import { isStaff } from "./permissions.ts";
 import { downloadModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
 import { lockCommand, unlockCommand } from "./lock.ts";
-import { banCommand, muteCommand, unbanCommand, unmuteCommand, unwarnCommand, warnCommand, warningsCommand } from "./moderation.ts";
+import { banCommand, muteCommand, warnCommand, warningsCommand } from "./moderation.ts";
+import { revokeBanCommand, revokeMuteCommand, revokeWarnCommand } from "./revoke.ts";
 
 // mods can change anyone's post: administrator, manage messages or manage threads
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
@@ -88,12 +89,12 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   chart: chartCommand,
   autoreply: autoReplyCommand,
   ban: banCommand,
-  unban: unbanCommand,
+  revokeban: revokeBanCommand,
   mute: muteCommand,
-  unmute: unmuteCommand,
+  revokemute: revokeMuteCommand,
   warn: warnCommand,
   warnings: warningsCommand,
-  unwarn: unwarnCommand,
+  revokewarn: revokeWarnCommand,
   lock: lockCommand,
   unlock: unlockCommand,
 };

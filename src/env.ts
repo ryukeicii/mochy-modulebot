@@ -66,6 +66,8 @@ export interface Env {
   PUBLISHER_ROLE: string;
   // the mods' and devs' roles, who may use /setchart and /autoreply, split by commas; the owner and admins always may
   CHART_ROLES: string;
+  // roles that may only use the mod commands on top of CHART_ROLES, like the junior mods, split by commas
+  MOD_ROLES?: string;
   // where the app waits for the sign-in to come back
   APP_REDIRECT: string;
 }
@@ -78,4 +80,9 @@ export interface Forum {
 export function forumsOf(env: Env): Forum[] {
   const list = JSON.parse(env.FORUMS) as Array<{ id: string; paid?: boolean }>;
   return list.map((f) => ({ id: String(f.id), paid: f.paid === true }));
+}
+
+// everyone who may use /ban, /mute, /warn, /lock and the rest: the mods and devs plus the mod-only roles
+export function modRolesOf(env: Env): string {
+  return [env.CHART_ROLES, env.MOD_ROLES ?? ""].filter(Boolean).join(",");
 }

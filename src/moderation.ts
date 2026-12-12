@@ -1,9 +1,9 @@
-// the mod tools: /ban, /unban, /mute, /unmute and /warn with its steps, each with a dm to whoever got it and a line in #mochy-ban-log; mods, devs and admins only, and only they see the answers
+// the mod tools: /ban, /mute and /warn with its steps, each with a dm to whoever got it, a line in #mochy-ban-log and, for a ban, a word in the channel; staff only, and only they see the answers
 
 import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
 import { Day, describeSpan, Forever, inWords, Minute, ordinal, parseDuration, type Span } from "./duration.ts";
-import type { Env } from "./env.ts";
+import { modRolesOf, type Env } from "./env.ts";
 import { dm, modLog, unsendDm } from "./modlog.ts";
 import { Administrator, isStaff } from "./permissions.ts";
 import { deleteKey, getJson, listJsonByPrefix, putJson } from "./store.ts";
@@ -12,7 +12,7 @@ import { deleteKey, getJson, listJsonByPrefix, putJson } from "./store.ts";
 const MaxMute = 28 * Day;
 // a cron run shares its 50 discord calls with the feed, so a pile of ended bans goes out a few at a time
 const MaxLiftsPerRun = 8;
-const NotStaff = "Only mods, devs and the server's admins can do that.";
+export const NotStaff = "Only the mods and the server's admins can do that.";
 const BadDuration = "I couldn't read that duration. Try something like 30m, 2h, 3d, 1w or forever.";
 
 type Punishment = { kind: "mute"; ms: number } | { kind: "ban"; span: Span; deleteSeconds?: number };
@@ -47,12 +47,12 @@ const MuteNotes: Array<(p: NoteParts) => string> = [
   (p) => `Zip it! You got muted ${p.span} by ${p.mod} because ${p.reason}`,
 ];
 
-interface Person {
+export interface Person {
   id: string;
   name: string;
 }
 
-interface Target extends Person {
+export interface Target extends Person {
   member: { roles: string[]; communication_disabled_until?: string | null } | null;
 }
 
@@ -61,14 +61,14 @@ interface Involved {
   target: Target;
 }
 
-interface Warning {
+export interface Warning {
   reason: string;
   by: string;
   at: number;
 }
 
 // a temp ban the cron lifts once until has passed
-interface TempBan {
+export interface TempBan {
   until: number;
   span: number;
   name: string;
@@ -89,23 +89,9 @@ export async function banCommand(event: Interaction, env: Env): Promise<Outcome>
   const done = await punish(env, who, { kind: "ban", span, deleteSeconds }, reason, note);
   if (typeof done === "string") return { text: done };
   const wiped = deleteSeconds ? `, and their messages from the last ${inWords(deleteSeconds * 1000).replace(/^1 /, "")} are gone` : "";
+  const said = await announceBan(env, event, who, reason);
   const logged = await modLog(env, line("🔨", "Banned", who.target, `${describeSpan(span)}, by <@${who.mod.id}>${wiped}`, reason));
-  return { text: `Banned **${who.target.name}** ${describeSpan(span)}.${dmNote(who.target, done)}${logNote(logged)}` };
-}
-
-export async function unbanCommand(event: Interaction, env: Env): Promise<Outcome> {
-  const who = await involved(event, env, { mustBeHere: false, checkRank: false });
-  if (typeof who === "string") return { text: who };
-  const reason = text(event, "reason");
-  try {
-    await botWrite(env, "DELETE", `/guilds/${env.GUILD_ID}/bans/${who.target.id}`, undefined, auditReason(who.mod, reason || "unbanned"));
-  } catch (e) {
-    if (e instanceof DiscordError && e.status === 404) return { text: `**${who.target.name}** isn't banned.` };
-    return { text: couldNot(e, "unban", who.target, "Ban Members") };
-  }
-  await deleteKey(env, `tempban:${who.target.id}`);
-  const logged = await modLog(env, line("✅", "Unbanned", who.target, `by <@${who.mod.id}>`, reason));
-  return { text: `Unbanned **${who.target.name}**.${logNote(logged)}` };
+  return { text: `Banned **${who.target.name}** ${describeSpan(span)}.${dmNote(who.target, done)}${said}${logNote(logged)}` };
 }
 
 export async function muteCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -122,20 +108,6 @@ export async function muteCommand(event: Interaction, env: Env): Promise<Outcome
   return { text: `Muted **${who.target.name}** ${describeSpan(span)}.${dmNote(who.target, done)}${logNote(logged)}` };
 }
 
-export async function unmuteCommand(event: Interaction, env: Env): Promise<Outcome> {
-  const who = await involved(event, env, { mustBeHere: true, checkRank: false });
-  if (typeof who === "string") return { text: who };
-  if (!(Date.parse(who.target.member?.communication_disabled_until ?? "") > Date.now())) return { text: `**${who.target.name}** isn't muted.` };
-  const reason = text(event, "reason");
-  try {
-    await botWrite(env, "PATCH", `/guilds/${env.GUILD_ID}/members/${who.target.id}`, { communication_disabled_until: null }, auditReason(who.mod, reason || "unmuted"));
-  } catch (e) {
-    return { text: couldNot(e, "unmute", who.target, "Timeout Members") };
-  }
-  const logged = await modLog(env, line("🔊", "Unmuted", who.target, `by <@${who.mod.id}>`, reason));
-  return { text: `Unmuted **${who.target.name}**.${logNote(logged)}` };
-}
-
 // each warning counts up and brings its own step; the count is only kept once the step worked
 export async function warnCommand(event: Interaction, env: Env): Promise<Outcome> {
   const who = await involved(event, env, { mustBeHere: true, checkRank: true });
@@ -149,31 +121,18 @@ export async function warnCommand(event: Interaction, env: Env): Promise<Outcome
   const done = await punish(env, who, step, reason, note);
   if (typeof done === "string") return { text: done };
   await putJson(env, key, [...warnings, { reason, by: who.mod.id, at: Date.now() }]);
+  const said = step.kind === "ban" ? await announceBan(env, event, who, reason) : "";
   const logged = await modLog(env, line("⚠️", `Warning ${count} for`, who.target, `by <@${who.mod.id}>, so they're ${described(step)}`, reason));
-  return { text: `Warned **${who.target.name}** (warning ${count}), so they're ${described(step)}.${dmNote(who.target, done)}${logNote(logged)}` };
+  return { text: `Warned **${who.target.name}** (warning ${count}), so they're ${described(step)}.${dmNote(who.target, done)}${said}${logNote(logged)}` };
 }
 
 export async function warningsCommand(event: Interaction, env: Env): Promise<Outcome> {
-  if (!isStaff(event.member, env.CHART_ROLES)) return { text: NotStaff };
+  if (!isStaff(event.member, modRolesOf(env))) return { text: NotStaff };
   const target = targetOf(event);
   const warnings = (await getJson<Warning[]>(env, `warns:${target.id}`)) ?? [];
   if (!warnings.length) return { text: `**${target.name}** has no warnings.` };
   const lines = warnings.map((w, i) => `${i + 1}. <t:${Math.floor(w.at / 1000)}:d> by <@${w.by}>: ${w.reason}`);
   return { text: [`**${target.name}** has ${warnings.length} warning${warnings.length === 1 ? "" : "s"}:`, ...lines].join("\n").slice(0, 1900) };
-}
-
-// takes back the latest one, so the next warning lands on the step before; a mute or ban it brought stays
-export async function unwarnCommand(event: Interaction, env: Env): Promise<Outcome> {
-  if (!isStaff(event.member, env.CHART_ROLES)) return { text: NotStaff };
-  const target = targetOf(event);
-  const key = `warns:${target.id}`;
-  const warnings = (await getJson<Warning[]>(env, key)) ?? [];
-  const latest = warnings.pop();
-  if (!latest) return { text: `**${target.name}** has no warnings.` };
-  if (warnings.length) await putJson(env, key, warnings);
-  else await deleteKey(env, key);
-  const logged = await modLog(env, line("↩️", `Took back warning ${warnings.length + 1} from`, target, `by <@${moderator(event).id}>`, latest.reason));
-  return { text: `Took back **${target.name}**'s warning ${warnings.length + 1} (${latest.reason}). They have ${warnings.length} left. A mute or ban it brought stays, so lift that with /unmute or /unban.${logNote(logged)}` };
 }
 
 // the cron lifts temp bans whose time is up; one somebody already lifted by hand is just forgotten
@@ -218,8 +177,8 @@ async function punish(env: Env, who: Involved, what: Punishment, reason: string,
 }
 
 // who ran it and who it's for, or the reason it can't be done to them
-async function involved(event: Interaction, env: Env, rules: { mustBeHere: boolean; checkRank: boolean }): Promise<Involved | string> {
-  if (!isStaff(event.member, env.CHART_ROLES)) return NotStaff;
+export async function involved(event: Interaction, env: Env, rules: { mustBeHere: boolean; checkRank: boolean }): Promise<Involved | string> {
+  if (!isStaff(event.member, modRolesOf(env))) return NotStaff;
   const target = targetOf(event);
   const mod = moderator(event);
   if (!target.id) return "Pick someone first.";
@@ -240,7 +199,7 @@ async function outranked(event: Interaction, env: Env, target: Target): Promise<
   if ((theirPerms & Administrator) !== 0n) return `**${target.name}** is an admin, so I can't touch them.`;
   const runner = event.member!;
   if (runner.user.id === guild.owner_id || (BigInt(runner.permissions) & Administrator) !== 0n) return null;
-  if (isStaff({ permissions: "0", roles: theirRoles }, env.CHART_ROLES)) return `**${target.name}** is staff too. Ask an admin.`;
+  if (isStaff({ permissions: "0", roles: theirRoles }, modRolesOf(env))) return `**${target.name}** is staff too. Ask an admin.`;
   const top = (ids: string[]) => Math.max(0, ...ids.map((id) => roles.get(id)?.position ?? 0));
   if (top(theirRoles) >= top(runner.roles ?? [])) return `**${target.name}** has a role as high as yours.`;
   return null;
@@ -252,19 +211,19 @@ async function alreadyBannedForGood(env: Env, id: string): Promise<boolean> {
   return banned && !(await getJson<TempBan>(env, `tempban:${id}`));
 }
 
-function targetOf(event: Interaction): Target {
+export function targetOf(event: Interaction): Target {
   const id = String(event.data?.options?.find((o) => o.name === "user")?.value ?? "");
   const user = event.data?.resolved?.users?.[id];
   const member = event.data?.resolved?.members?.[id] ?? null;
   return { id, name: member?.nick || user?.global_name || user?.username || id, member };
 }
 
-function moderator(event: Interaction): Person {
+export function moderator(event: Interaction): Person {
   const member = event.member;
   return { id: member?.user.id ?? "", name: member?.nick || member?.user.global_name || member?.user.username || "a mod" };
 }
 
-function text(event: Interaction, name: string): string {
+export function text(event: Interaction, name: string): string {
   return String(event.data?.options?.find((o) => o.name === name)?.value ?? "").trim();
 }
 
@@ -272,14 +231,26 @@ function described(what: Punishment): string {
   return what.kind === "mute" ? `muted ${describeSpan(what.ms)}` : `banned ${describeSpan(what.span)}`;
 }
 
-function auditReason(mod: Person, reason: string): string {
+export function auditReason(mod: Person, reason: string): string {
   return `${mod.name}: ${reason}`;
 }
 
 // a line in the ban log, the reason quoted under it; mentions there never ping anyone
-function line(icon: string, what: string, target: Person, rest: string, reason?: string): string {
+export function line(icon: string, what: string, target: Person, rest: string, reason?: string): string {
   const head = `${icon} **${what}** <@${target.id}> (${target.name}) ${rest}`;
   return reason ? `${head}\n> ${reason}` : head;
+}
+
+// mochy says it out loud where the mod ran the command, even when the command itself stays hidden
+async function announceBan(env: Env, event: Interaction, who: Involved, reason: string): Promise<string> {
+  if (!event.channel_id) return "";
+  try {
+    await botWrite(env, "POST", `/channels/${event.channel_id}/messages`, { content: `**${who.target.name}** was banned by moderator **${who.mod.name}** because ${reason}`, allowed_mentions: { parse: [] } });
+    return "";
+  } catch (e) {
+    console.log(`couldn't say the ban in ${event.channel_id}: ${(e as Error).message}`);
+    return " I couldn't say it in this channel, I need Send Messages here.";
+  }
 }
 
 function dmNote(target: Target, done: { dmSent: boolean }): string {
@@ -287,11 +258,11 @@ function dmNote(target: Target, done: { dmSent: boolean }): string {
   return done.dmSent ? " They got the DM." : " I couldn't DM them, their DMs are probably closed.";
 }
 
-function logNote(logged: boolean): string {
+export function logNote(logged: boolean): string {
   return logged ? "" : " I couldn't write it in #mochy-ban-log though.";
 }
 
-function couldNot(e: unknown, verb: string, target: Person, permission: string): string {
+export function couldNot(e: unknown, verb: string, target: Person, permission: string): string {
   console.log(`couldn't ${verb} ${target.id}: ${(e as Error).message}`);
   if (e instanceof DiscordError && e.status === 403) {
     return `Discord won't let me ${verb} **${target.name}**. I need the ${permission} permission, and my role has to sit above theirs.`;

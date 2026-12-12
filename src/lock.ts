@@ -3,8 +3,9 @@
 import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite } from "./discord.ts";
 import { describeSpan, Forever, inWords, parseDuration } from "./duration.ts";
-import type { Env } from "./env.ts";
+import { modRolesOf, type Env } from "./env.ts";
 import { modLog } from "./modlog.ts";
+import { NotStaff } from "./moderation.ts";
 import type { Overwrite } from "./permissions.ts";
 import { isStaff } from "./permissions.ts";
 import { deleteKey, getJson, listJsonByPrefix, putJson } from "./store.ts";
@@ -19,7 +20,6 @@ const Text = 0;
 const Announcement = 5;
 const Forum = 15;
 const Lockable = [Text, Announcement, Forum];
-const NotStaff = "Only mods, devs and the server's admins can do that.";
 
 interface Channel {
   id: string;
@@ -37,7 +37,7 @@ interface LockState {
 }
 
 export async function lockCommand(event: Interaction, env: Env): Promise<Outcome> {
-  if (!isStaff(event.member, env.CHART_ROLES)) return { text: NotStaff };
+  if (!isStaff(event.member, modRolesOf(env))) return { text: NotStaff };
   const channelId = String(event.data?.options?.find((o) => o.name === "channel")?.value ?? event.channel_id ?? "");
   const durationText = option(event, "duration");
   const span = durationText ? parseDuration(durationText) : Forever;
@@ -68,7 +68,7 @@ export async function lockCommand(event: Interaction, env: Env): Promise<Outcome
 }
 
 export async function unlockCommand(event: Interaction, env: Env): Promise<Outcome> {
-  if (!isStaff(event.member, env.CHART_ROLES)) return { text: NotStaff };
+  if (!isStaff(event.member, modRolesOf(env))) return { text: NotStaff };
   const channelId = String(event.data?.options?.find((o) => o.name === "channel")?.value ?? event.channel_id ?? "");
   const state = await getJson<LockState>(env, `lock:${channelId}`);
   if (!state) return { text: `<#${channelId}> isn't locked.` };
@@ -88,7 +88,7 @@ export async function liftEndedLocks(env: Env): Promise<void> {
 
 // staff and the bot keep talking; everyone else, @everyone and any role or person allowed to talk there, goes quiet
 function lockedOverwrites(channel: Channel, env: Env): Overwrite[] {
-  const staff = env.CHART_ROLES.split(",").map((id) => id.trim()).filter(Boolean);
+  const staff = modRolesOf(env).split(",").map((id) => id.trim()).filter(Boolean);
   const keepTalking = new Set([...staff, env.CLIENT_ID]);
   const existing = channel.permission_overwrites ?? [];
   const find = (id: string) => existing.find((o) => o.id === id);

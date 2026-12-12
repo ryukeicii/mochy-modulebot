@@ -7,6 +7,7 @@ import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { deleteReply, editReply, followUp } from "./discord.ts";
 import type { Context, Env } from "./env.ts";
 import { handlePromptComponent } from "./prompt.ts";
+import { revokeBanChoices, revokeWarnChoices } from "./revoke.ts";
 
 const Ping = 1;
 const Command = 2;
@@ -18,6 +19,13 @@ const ThinkingAnswer = 5;
 const Choices = 8;
 // only the person who ran the command sees this answer, so mistakes don't fill a post with bot chatter
 const OnlyYou = 1 << 6;
+
+// the dropdowns that fill in while someone types; discord wants them within 3 seconds
+const Suggestions: Record<string, (event: Interaction, env: Env) => Promise<Array<{ name: string; value: string | number }>>> = {
+  autoreply: autoReplyChoices,
+  revokeban: revokeBanChoices,
+  revokewarn: revokeWarnChoices,
+};
 
 // commands that answer with the same words every time, straight away; /help only to whoever asked, so it doesn't fill a channel
 const Quick: Record<string, { text: string; onlyYou?: boolean }> = {
@@ -31,8 +39,8 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   if (!(await signedByDiscord(request, body, env.PUBLIC_KEY))) return new Response("bad signature", { status: 401 });
   const event = JSON.parse(body) as Interaction;
   if (event.type === Ping) return reply({ type: Pong });
-  // the triggers /autoreply remove suggests while someone types; discord wants them within 3 seconds, and it's one d1 read
-  if (event.type === Autocomplete && event.data?.name === "autoreply") return reply({ type: Choices, data: { choices: await autoReplyChoices(event, env) } });
+  const suggest = event.type === Autocomplete ? Suggestions[event.data?.name ?? ""] : undefined;
+  if (suggest) return reply({ type: Choices, data: { choices: await suggest(event, env).catch(() => []) } });
   const quick = event.type === Command ? Quick[event.data?.name ?? ""] : undefined;
   if (quick) return reply({ type: Answer, data: { content: quick.text, allowed_mentions: { parse: [] }, ...(quick.onlyYou ? { flags: OnlyYou } : {}) } });
   // the bot says every line itself in the channel; the command's own answer is private and cleared

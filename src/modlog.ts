@@ -1,7 +1,7 @@
 // telling people what the mods did: a dm to whoever got banned, muted or warned, and a line in #mochy-ban-log for the staff
 
 import { bot, botWrite, DiscordError } from "./discord.ts";
-import type { Env } from "./env.ts";
+import { modRolesOf, type Env } from "./env.ts";
 import { deleteKey, getText, putText } from "./store.ts";
 
 const LogName = "mochy-ban-log";
@@ -69,11 +69,11 @@ async function logChannel(env: Env, fresh: boolean): Promise<string | null> {
 
 async function makeLogChannel(env: Env): Promise<string> {
   const see = String(ViewChannel | ReadHistory);
-  const staff = env.CHART_ROLES.split(",").map((id) => id.trim()).filter(Boolean);
+  const staff = modRolesOf(env).split(",").map((id) => id.trim()).filter(Boolean);
   const made = await botWrite<{ id: string }>(env, "POST", `/guilds/${env.GUILD_ID}/channels`, {
     name: LogName,
     type: 0,
-    topic: "What the mods did with Mochy's /ban, /mute, /warn and /lock",
+    topic: "What the mods did with Mochy's /ban, /mute, /warn, /lock and their revokes",
     permission_overwrites: [
       { id: env.GUILD_ID, type: 0, allow: "0", deny: String(ViewChannel) },
       ...staff.map((id) => ({ id, type: 0, allow: see, deny: "0" })),
