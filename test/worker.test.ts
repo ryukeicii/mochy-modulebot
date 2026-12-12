@@ -8,7 +8,7 @@ import worker from "../src/index.ts";
 import type { AutoReply } from "../src/autoreply.ts";
 import { CommandList } from "../src/catalog.ts";
 import type { D1, D1Statement, Env, R2Bucket } from "../src/env.ts";
-import { assetsMigrated, BlobChunkBytes, deleteBlob, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
+import { assetsMigrated, BlobChunkBytes, deleteBlob, deleteKey, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
 import { flushDownloads, resetDownloadsForTest } from "../src/downloads.ts";
 import { liftEndedLocks } from "../src/lock.ts";
 import { liftEndedBans } from "../src/moderation.ts";
@@ -1095,13 +1095,15 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
       owner: { roles: [] }, shielded: { roles: [] }, brat: { roles: [] }, temp: { roles: [] }, client: { roles: [] }, mod: { roles: ["chart-role"] },
     };
     const mod = { user: { id: "mod", username: "moddy", global_name: "Moddy" }, permissions: "0", roles: ["chart-role"] };
+    // a done mod command says it publicly where it ran; anything only the mod should hear stays private next to it
+    const said = (text: string, note?: string) => (note ? `${note} | public: ${text}` : done(text));
     const juniorMod = { user: { id: "junior", username: "junior", global_name: null }, permissions: "0", roles: ["junior-role"] };
     const suggest = async (name: string, options: Array<{ name: string; value: unknown; focused?: boolean }>, member: unknown = mod) =>
       (await slash({ type: 4, channel_id: "general", data: { name, options }, member })).data?.choices;
-    const run = async (name: string, options: Record<string, unknown> = {}, member: unknown = mod) =>
+    const run = async (name: string, options: Record<string, unknown> = {}, member: unknown = mod, channel = "general") =>
       (await slash({
         type: 2,
-        channel_id: "general",
+        channel_id: channel,
         data: { name, options: Object.entries(options).map(([key, value]) => ({ name: key, value })), resolved: { users, members: here } },
         member,
       })).answer;
@@ -1110,18 +1112,17 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.equal(await run("ban", { user: "naughty", duration: "soon", reason: "spam" }), "I couldn't read that duration. Try something like 30m, 2h, 3d, 1w or forever.");
 
     // a timed ban: the dm goes out first, then the ban with the messages wiped, and a timer for the cron
-    assert.equal(await run("ban", { user: "naughty", duration: "3d", reason: "spamming", deletemessage: 86400 }), "Banned **Naughty Nat** for 3 days. They got the DM.");
+    assert.equal(await run("ban", { user: "naughty", duration: "3d", reason: "spamming", deletemessage: 86400 }), said("**Naughty Nat** was banned by moderator **Moddy** because spamming"));
     assert.match(dms[0], /^dm-naughty: .*(banned you for 3 days|banned for 3 days|yeeted for 3 days).* because spamming$/);
     assert.match(dms[0], /Moddy/);
     assert.deepEqual(banned.get("naughty"), { delete_message_seconds: 86400 });
     assert.ok(reasons.includes("Moddy: spamming"), "the audit log says who and why");
     assert.equal(logs[0], "🔨 **Banned** <@naughty> (Naughty Nat) for 3 days, by <@mod>, and their messages from the last day are gone\n> spamming");
-    assert.equal(notices.at(-1), "**Naughty Nat** was banned by moderator **Moddy** because spamming", "mochy says it in the channel");
     const timer = await getJson<{ until: number }>(env, "tempban:naughty");
     assert.ok(timer && Math.abs(timer.until - (Date.now() + 3 * 86_400_000)) < 5000);
 
     // closed dms don't stop a mute, and the log channel is only looked up once
-    assert.equal(await run("mute", { user: "closed", duration: "1h", reason: "rude" }), "Muted **closed** for 1 hour. I couldn't DM them, their DMs are probably closed.");
+    assert.equal(await run("mute", { user: "closed", duration: "1h", reason: "rude" }), said("**closed** was muted for 1 hour by moderator **Moddy** because rude", "I couldn't DM them, their DMs are probably closed."));
     assert.ok(Math.abs(Date.parse(timeouts.get("closed")!) - (Date.now() + 3_600_000)) < 5000);
     assert.equal(channelsListed, 1);
     assert.equal(await run("mute", { user: "naughty", duration: "30d", reason: "x" }), "A mute can last up to 28 days. For longer, use /ban.");
@@ -1136,7 +1137,12 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.equal(await run("ban", { user: "owner", duration: "1d", reason: "x" }), "That's the server's owner. Absolutely not.");
     assert.equal(await run("ban", { user: "mod", duration: "1d", reason: "x" }), "You can't do that to yourself, silly.");
     assert.equal(await run("ban", { user: "client", duration: "1d", reason: "x" }), "Nice try, but I'm not doing that to myself.");
-    assert.equal(await run("ban", { user: "vip", duration: "1d", reason: "x" }, { user: { id: "admin" }, permissions: String(1n << 3n), roles: [] }), "Banned **vip** for 1 day. They got the DM.", "admins outrank everyone but other admins");
+    assert.equal(await run("ban", { user: "vip", duration: "1d", reason: "x" }, { user: { id: "admin", username: "admin" }, permissions: String(1n << 3n), roles: [] }), said("**vip** was banned by moderator **admin** because x"), "admins outrank everyone but other admins");
+
+    // junior mods only ban through /warn
+    assert.equal(await run("ban", { user: "naughty", duration: "1d", reason: "x" }, juniorMod), "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.");
+    assert.equal(await run("revokeban", { user: "naughty" }, juniorMod), "Junior mods can't revoke bans. Ask a mod.");
+    assert.deepEqual(await suggest("revokeban", [{ name: "user", value: "", focused: true }], juniorMod), []);
 
     // when discord says no, the dm is taken back so nobody hears about a ban that didn't happen
     const sentBefore = dms.length;
@@ -1145,21 +1151,20 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.equal(dms[sentBefore + 1], `unsent /channels/dm-shielded/messages/m${sentBefore + 1}`);
 
     // someone who already left can still be banned, and a short ban never cuts a permanent one down
-    assert.equal(await run("ban", { user: "gone", duration: "forever", reason: "alt" }), "Banned **gone** forever. They're not in the server, so no DM.");
+    assert.equal(await run("ban", { user: "gone", duration: "forever", reason: "alt" }), said("**gone** was banned by moderator **Moddy** because alt", "They're not in the server, so I couldn't DM them."));
     assert.equal(await run("ban", { user: "gone", duration: "1d", reason: "alt" }), "**gone** is already banned for good.");
 
     // warnings step up: a half hour mute, a 3 day ban, then a ban for good
     assert.equal(await run("warnings", { user: "brat" }), "**brat** has no warnings.");
     const noticesBefore = notices.length;
-    assert.equal(await run("warn", { user: "brat", reason: "spam 1" }, juniorMod), "Warned **brat** (warning 1), so they're muted for 30 minutes. They got the DM.", "junior mods get the mod commands");
-    assert.equal(notices.length, noticesBefore, "a mute stays quiet");
+    assert.equal(await run("warn", { user: "brat", reason: "spam 1" }, juniorMod), said("**brat** was warned by moderator **junior** because spam 1. That's their first warning, so they're muted for 30 minutes."), "junior mods get /warn");
+    assert.equal(notices.length, noticesBefore, "only the public answer, no second message");
     assert.equal(dms.at(-1), "dm-brat: You have been warned for the first time! By junior, with reason: spam 1. You will be muted for 30 minutes.");
     assert.ok(Math.abs(Date.parse(timeouts.get("brat")!) - (Date.now() + 30 * 60_000)) < 5000);
-    assert.equal(await run("warn", { user: "brat", reason: "spam 2" }), "Warned **brat** (warning 2), so they're banned for 3 days. They got the DM.");
+    assert.equal(await run("warn", { user: "brat", reason: "spam 2" }), said("**brat** was banned by moderator **Moddy** because spam 2. That's their second warning, so they're banned for 3 days."));
     assert.equal(dms.at(-1), "dm-brat: You have been warned for the second time! By Moddy, with reason: spam 2. You will be banned for 3 days.");
     assert.ok(await getJson(env, "tempban:brat"));
-    assert.equal(notices.at(-1), "**brat** was banned by moderator **Moddy** because spam 2", "a warning that bans says so too");
-    assert.equal(await run("warn", { user: "brat", reason: "spam 3" }), "Warned **brat** (warning 3), so they're banned forever. They got the DM.");
+    assert.equal(await run("warn", { user: "brat", reason: "spam 3" }), said("**brat** was banned by moderator **Moddy** because spam 3. That's their third warning, so they're banned forever."));
     assert.equal(dms.at(-1), "dm-brat: You have been warned for the third time! By Moddy, with reason: spam 3. You will be banned forever.");
     assert.equal(await getJson(env, "tempban:brat"), null, "a ban for good drops the old timer");
     assert.equal(logs.at(-1), "⚠️ **Warning 3 for** <@brat> (brat) by <@mod>, so they're banned forever\n> spam 3");
@@ -1170,8 +1175,8 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.deepEqual(picks.map((c: { value: number }) => c.value), [3, 2, 1]);
     assert.match(picks[2].name, /^1\. spam 1 \(\d{4}-\d{2}-\d{2}\)$/);
     assert.deepEqual(await suggest("revokewarn", [{ name: "user", value: "brat" }, { name: "warning", value: "", focused: true }], { user: { id: "rando" }, permissions: "0", roles: [] }), [], "nobody else sees them");
-    assert.equal(await run("revokewarn", { user: "brat", warning: 1 }), "Revoked **brat**'s warning 1 (spam 1). They have 2 left. A mute or ban it brought stays, so lift that with /revokemute or /revokeban.");
-    assert.equal(await run("revokewarn", { user: "brat" }), "Revoked **brat**'s warning 2 (spam 3). They have 1 left. A mute or ban it brought stays, so lift that with /revokemute or /revokeban.");
+    assert.equal(await run("revokewarn", { user: "brat", warning: 1 }), said("**brat**'s warning 1 (spam 1) was revoked by moderator **Moddy**. They have 2 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
+    assert.equal(await run("revokewarn", { user: "brat" }), said("**brat**'s warning 2 (spam 3) was revoked by moderator **Moddy**. They have 1 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
     assert.deepEqual((await getJson<Array<{ reason: string }>>(env, "warns:brat"))?.map((w) => w.reason), ["spam 2"]);
     assert.equal(await run("revokewarn", { user: "brat", warning: 5 }), "**brat** only has 1 warning. Pick one from the list.");
 
@@ -1184,18 +1189,18 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.deepEqual(await suggest("revokeban", [{ name: "user", value: "nat", focused: true }]), [{ name: "Naughty Nat (@naughty): Moddy: spamming", value: "naughty" }]);
     assert.ok((await suggest("revokeban", [{ name: "user", value: "", focused: true }])).length >= 4, "everyone banned when nothing's typed yet");
     assert.deepEqual(await suggest("revokeban", [{ name: "user", value: "", focused: true }], { user: { id: "rando" }, permissions: "0", roles: [] }), []);
-    assert.equal(await run("revokeban", { user: "naughty", reason: "appealed" }), "Revoked **Naughty Nat**'s ban, they can come back in.", "a typed name works too");
+    assert.equal(await run("revokeban", { user: "naughty", reason: "appealed" }), said("**Naughty Nat**'s ban was revoked by moderator **Moddy** because appealed. They can come back in."), "a typed name works too");
     assert.equal(await getJson(env, "tempban:naughty"), null);
     assert.equal(logs.at(-1), "✅ **Revoked the ban on** <@naughty> (Naughty Nat) by <@mod>\n> appealed");
     assert.equal(await run("revokeban", { user: "naughty" }), "I can't find a ban for **naughty**. Pick them from the list.");
-    assert.equal(await run("ban", { user: "12345", duration: "1w", reason: "alt" }), "Banned **12345** for 1 week. They're not in the server, so no DM.");
-    assert.equal(await run("revokeban", { user: "12345" }), "Revoked **12345**'s ban, they can come back in.", "a picked id");
-    assert.equal(await run("revokemute", { user: "closed" }), "Revoked **closed**'s mute, they can talk again.");
+    assert.equal(await run("ban", { user: "12345", duration: "1w", reason: "alt" }), said("**12345** was banned by moderator **Moddy** because alt", "They're not in the server, so I couldn't DM them."));
+    assert.equal(await run("revokeban", { user: "12345" }), said("**12345**'s ban was revoked by moderator **Moddy**. They can come back in."), "a picked id");
+    assert.equal(await run("revokemute", { user: "closed" }), said("**closed**'s mute was revoked by moderator **Moddy**. They can talk again."));
     assert.equal(timeouts.get("closed"), null);
     assert.equal(await run("revokemute", { user: "naughty" }), "**Naughty Nat** isn't muted.");
 
     // the cron lifts a temp ban once its time is up
-    assert.equal(await run("ban", { user: "temp", duration: "1h", reason: "cool off" }), "Banned **temp** for 1 hour. They got the DM.");
+    assert.equal(await run("ban", { user: "temp", duration: "1h", reason: "cool off" }), said("**temp** was banned by moderator **Moddy** because cool off"));
     await liftEndedBans(env);
     assert.ok(banned.has("temp"), "not before its time");
     await putJson(env, "tempban:temp", { until: Date.now() - 1, span: 3_600_000, name: "temp" });
@@ -1206,21 +1211,22 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
 
     // a lock quiets @everyone and anyone allowed to talk, keeps staff and the bot talking, and puts it all back after
     const before = JSON.stringify([...overwrites]);
-    assert.equal(await run("lock", { duration: "1h", reason: "calm down" }), "Locked <#general> for 1 hour.");
+    assert.equal(await run("lock", { duration: "1h", reason: "calm down" }), said("🔒 <#general> was locked for 1 hour by moderator **Moddy** because calm down."));
     const bits = (id: string, key: "allow" | "deny") => BigInt(overwrites.get(id)?.[key] ?? "0") & (1n << 11n);
     assert.equal(bits("g", "deny"), 1n << 11n);
     assert.equal(bits("regulars", "allow"), 0n);
     for (const id of ["chart-role", "other-chart-role", "client"]) assert.equal(bits(id, "allow"), 1n << 11n, `${id} keeps talking`);
     assert.equal(overwrites.get("client")?.type, 1);
-    assert.equal(notices.at(-1), "🔒 This channel is locked for 1 hour. calm down");
+    assert.equal(notices.length, 0, "locked from inside, the public answer is the notice");
     assert.equal(await run("lock"), "<#general> is already locked. /unlock it first.");
-    assert.equal(await run("unlock"), "Unlocked <#general>.");
+    assert.equal(await run("unlock"), said("🔓 <#general> was unlocked by moderator **Moddy**. Chat away!"));
     assert.equal(JSON.stringify([...overwrites]), before);
-    assert.equal(notices.at(-1), "🔓 Unlocked, chat away!");
+    assert.equal(notices.length, 0);
     assert.equal(await run("unlock"), "<#general> isn't locked.");
 
-    // and the cron opens a timed lock once it runs out
-    assert.equal(await run("lock", { channel: "general", duration: "30m" }), "Locked <#general> for 30 minutes.");
+    // locked from another channel, the channel itself hears it; and the cron opens a timed lock once it runs out
+    assert.equal(await run("lock", { channel: "general", duration: "30m" }, mod, "elsewhere"), said("🔒 <#general> was locked for 30 minutes by moderator **Moddy**."));
+    assert.equal(notices.at(-1), "🔒 This channel is locked for 30 minutes.");
     await liftEndedLocks(env);
     assert.notEqual(JSON.stringify([...overwrites]), before, "not before its time");
     const lock = await getJson<{ until: number }>(env, "lock:general");
@@ -1228,6 +1234,16 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     await liftEndedLocks(env);
     assert.equal(JSON.stringify([...overwrites]), before);
     assert.equal(logs.at(-1), "🔓 **Unlocked** <#general> because its lock ran out after 30 minutes");
+    assert.equal(notices.at(-1), "🔓 Unlocked, chat away!");
+
+    // a log channel set by id is used as it is, never looked up by name
+    env.BAN_LOG_CHANNEL = "banlog";
+    await deleteKey(env, "ban_log_channel");
+    const listedBefore = channelsListed;
+    await run("warn", { user: "temp", reason: "late" });
+    assert.equal(channelsListed, listedBefore);
+    assert.match(logs.at(-1) ?? "", /^⚠️ \*\*Warning 1 for\*\* <@temp>/);
+    delete env.BAN_LOG_CHANNEL;
   } finally {
     globalThis.fetch = original;
   }

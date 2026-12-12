@@ -42,8 +42,8 @@ export async function modLog(env: Env, content: string): Promise<boolean> {
       return true;
     } catch (e) {
       console.log(`couldn't write in #${LogName}: ${(e as Error).message}`);
-      // someone deleted the channel, so it's found or made again once
-      if (!(e instanceof DiscordError && e.status === 404)) return false;
+      // someone deleted the channel found by name, so it's found or made again once; a channel set by id is never swapped out
+      if (env.BAN_LOG_CHANNEL || !(e instanceof DiscordError && e.status === 404)) return false;
       await deleteKey(env, LogKey);
     }
   }
@@ -52,6 +52,7 @@ export async function modLog(env: Env, content: string): Promise<boolean> {
 
 // found by name once and remembered; made when there isn't one, so only staff and the bot can see it
 async function logChannel(env: Env, fresh: boolean): Promise<string | null> {
+  if (env.BAN_LOG_CHANNEL) return env.BAN_LOG_CHANNEL;
   if (!fresh) {
     const known = await getText(env, LogKey);
     if (known) return known;

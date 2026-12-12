@@ -336,7 +336,7 @@ export function commandPayloads() {
 
 // groups /help squeezes into one line, so the whole list still fits in one discord message
 const FoldedGroups: Record<string, string> = {
-  Moderation: "Mods only, and only you see the answers. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
+  Moderation: "Mods only; junior mods ban only through /warn. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good.",
 };
 
 // the commands under their groups, with how to point at a message and who may change a post

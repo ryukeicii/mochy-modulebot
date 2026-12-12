@@ -3,7 +3,7 @@
 import type { Interaction, InteractionOption, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
 import { modRolesOf, type Env } from "./env.ts";
-import { auditReason, couldNot, involved, line, logNote, moderator, NotStaff, targetOf, text, type Person, type Warning } from "./moderation.ts";
+import { aside, auditReason, couldNot, involved, line, logTrouble, mayBan, moderator, NotStaff, targetOf, text, type Person, type Warning } from "./moderation.ts";
 import { modLog } from "./modlog.ts";
 import { isStaff } from "./permissions.ts";
 import { deleteKey, getJson, putJson } from "./store.ts";
@@ -18,7 +18,8 @@ const BanPage = 1000;
 
 // the user option is free text, so a mod can pick from the dropdown, paste an id, or type a name
 export async function revokeBanCommand(event: Interaction, env: Env): Promise<Outcome> {
-  if (!isStaff(event.member, modRolesOf(env))) return { text: NotStaff };
+  const refused = mayBan(event, env, "Junior mods can't revoke bans. Ask a mod.");
+  if (refused) return { text: refused };
   const typed = text(event, "user");
   if (!typed) return { text: "Pick someone from the list first." };
   const ban = /^\d+$/.test(typed) ? await bot<Ban>(env, `/guilds/${env.GUILD_ID}/bans/${typed}`).catch(() => null) : await banNamed(env, typed);
@@ -34,7 +35,7 @@ export async function revokeBanCommand(event: Interaction, env: Env): Promise<Ou
   }
   await deleteKey(env, `tempban:${target.id}`);
   const logged = await modLog(env, line("✅", "Revoked the ban on", target, `by <@${mod.id}>`, reason));
-  return { text: `Revoked **${target.name}**'s ban, they can come back in.${logNote(logged)}` };
+  return { text: `**${target.name}**'s ban was revoked by moderator **${mod.name}**${because(reason)}. They can come back in.`, done: true, note: aside(logTrouble(logged)) };
 }
 
 export async function revokeMuteCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -48,7 +49,7 @@ export async function revokeMuteCommand(event: Interaction, env: Env): Promise<O
     return { text: couldNot(e, "unmute", who.target, "Timeout Members") };
   }
   const logged = await modLog(env, line("🔊", "Revoked the mute on", who.target, `by <@${who.mod.id}>`, reason));
-  return { text: `Revoked **${who.target.name}**'s mute, they can talk again.${logNote(logged)}` };
+  return { text: `**${who.target.name}**'s mute was revoked by moderator **${who.mod.name}**${because(reason)}. They can talk again.`, done: true, note: aside(logTrouble(logged)) };
 }
 
 // drops the picked warning, or the latest; the next one then lands a step lower, but a mute or ban it brought stays
@@ -63,13 +64,15 @@ export async function revokeWarnCommand(event: Interaction, env: Env): Promise<O
   const [gone] = warnings.splice(picked - 1, 1);
   if (warnings.length) await putJson(env, key, warnings);
   else await deleteKey(env, key);
-  const logged = await modLog(env, line("↩️", `Revoked warning ${picked} from`, target, `by <@${moderator(event).id}>`, gone.reason));
-  return { text: `Revoked **${target.name}**'s warning ${picked} (${gone.reason}). They have ${warnings.length} left. A mute or ban it brought stays, so lift that with /revokemute or /revokeban.${logNote(logged)}` };
+  const mod = moderator(event);
+  const logged = await modLog(env, line("↩️", `Revoked warning ${picked} from`, target, `by <@${mod.id}>`, gone.reason));
+  const news = `**${target.name}**'s warning ${picked} (${gone.reason}) was revoked by moderator **${mod.name}**. They have ${warnings.length} left.`;
+  return { text: news, done: true, note: aside("A mute or ban it brought stays, so lift that with /revokemute or /revokeban.", logTrouble(logged)) };
 }
 
 // the dropdown under /revokeban: everyone banned whose name or id fits what's typed so far
 export async function revokeBanChoices(event: Interaction, env: Env): Promise<Array<{ name: string; value: string }>> {
-  if (!isStaff(event.member, modRolesOf(env))) return [];
+  if (mayBan(event, env, "no")) return [];
   const typed = (focusedOf(event.data?.options ?? []) ?? "").toLowerCase();
   const bans = await bot<Ban[]>(env, `/guilds/${env.GUILD_ID}/bans?limit=${BanPage}`);
   return bans
@@ -95,6 +98,10 @@ async function banNamed(env: Env, typed: string): Promise<Ban | null> {
   const name = typed.replace(/^@/, "").toLowerCase();
   const bans = await bot<Ban[]>(env, `/guilds/${env.GUILD_ID}/bans?limit=${BanPage}`).catch(() => []);
   return bans.find((ban) => ban.user.username.toLowerCase() === name || ban.user.global_name?.toLowerCase() === name) ?? null;
+}
+
+function because(reason: string): string {
+  return reason ? ` because ${reason}` : "";
 }
 
 function nameOf(user: Ban["user"]): string {

@@ -68,6 +68,8 @@ export interface Env {
   CHART_ROLES: string;
   // roles that may only use the mod commands on top of CHART_ROLES, like the junior mods, split by commas
   MOD_ROLES?: string;
+  // the mod log's channel; without it one called mochy-ban-log is found or made
+  BAN_LOG_CHANNEL?: string;
   // where the app waits for the sign-in to come back
   APP_REDIRECT: string;
 }

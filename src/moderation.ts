@@ -1,4 +1,4 @@
-// the mod tools: /ban, /mute and /warn with its steps, each with a dm to whoever got it, a line in #mochy-ban-log and, for a ban, a word in the channel; staff only, and only they see the answers
+// the mod tools: /ban, /mute and /warn with its steps, each with a dm to whoever got it, a line in the ban log and the news said in the channel; staff only, and only they see what went wrong
 
 import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
@@ -14,6 +14,7 @@ const MaxMute = 28 * Day;
 const MaxLiftsPerRun = 8;
 export const NotStaff = "Only the mods and the server's admins can do that.";
 const BadDuration = "I couldn't read that duration. Try something like 30m, 2h, 3d, 1w or forever.";
+const JuniorCantBan = "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.";
 
 type Punishment = { kind: "mute"; ms: number } | { kind: "ban"; span: Span; deleteSeconds?: number };
 
@@ -75,6 +76,8 @@ export interface TempBan {
 }
 
 export async function banCommand(event: Interaction, env: Env): Promise<Outcome> {
+  const refused = mayBan(event, env, JuniorCantBan);
+  if (refused) return { text: refused };
   const who = await involved(event, env, { mustBeHere: false, checkRank: true });
   if (typeof who === "string") return { text: who };
   const span = parseDuration(text(event, "duration"));
@@ -89,9 +92,8 @@ export async function banCommand(event: Interaction, env: Env): Promise<Outcome>
   const done = await punish(env, who, { kind: "ban", span, deleteSeconds }, reason, note);
   if (typeof done === "string") return { text: done };
   const wiped = deleteSeconds ? `, and their messages from the last ${inWords(deleteSeconds * 1000).replace(/^1 /, "")} are gone` : "";
-  const said = await announceBan(env, event, who, reason);
   const logged = await modLog(env, line("🔨", "Banned", who.target, `${describeSpan(span)}, by <@${who.mod.id}>${wiped}`, reason));
-  return { text: `Banned **${who.target.name}** ${describeSpan(span)}.${dmNote(who.target, done)}${said}${logNote(logged)}` };
+  return { text: `**${who.target.name}** was banned by moderator **${who.mod.name}** because ${reason}`, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 export async function muteCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -105,7 +107,7 @@ export async function muteCommand(event: Interaction, env: Env): Promise<Outcome
   const done = await punish(env, who, { kind: "mute", ms: span }, reason, note);
   if (typeof done === "string") return { text: done };
   const logged = await modLog(env, line("🔇", "Muted", who.target, `${describeSpan(span)}, by <@${who.mod.id}>`, reason));
-  return { text: `Muted **${who.target.name}** ${describeSpan(span)}.${dmNote(who.target, done)}${logNote(logged)}` };
+  return { text: `**${who.target.name}** was muted ${describeSpan(span)} by moderator **${who.mod.name}** because ${reason}`, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 // each warning counts up and brings its own step; the count is only kept once the step worked
@@ -121,9 +123,10 @@ export async function warnCommand(event: Interaction, env: Env): Promise<Outcome
   const done = await punish(env, who, step, reason, note);
   if (typeof done === "string") return { text: done };
   await putJson(env, key, [...warnings, { reason, by: who.mod.id, at: Date.now() }]);
-  const said = step.kind === "ban" ? await announceBan(env, event, who, reason) : "";
   const logged = await modLog(env, line("⚠️", `Warning ${count} for`, who.target, `by <@${who.mod.id}>, so they're ${described(step)}`, reason));
-  return { text: `Warned **${who.target.name}** (warning ${count}), so they're ${described(step)}.${dmNote(who.target, done)}${said}${logNote(logged)}` };
+  const what = step.kind === "ban" ? "banned" : "warned";
+  const news = `**${who.target.name}** was ${what} by moderator **${who.mod.name}** because ${reason}. That's their ${ordinal(count)} warning, so they're ${described(step)}.`;
+  return { text: news, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 export async function warningsCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -174,6 +177,12 @@ async function punish(env: Env, who: Involved, what: Punishment, reason: string,
     else await putJson(env, `tempban:${target.id}`, { until: Date.now() + what.span, span: what.span, name: target.name } satisfies TempBan);
   }
   return { dmSent: !!sent };
+}
+
+// banning and unbanning by hand is for the mods, devs and admins; junior mods only ban through /warn's steps
+export function mayBan(event: Interaction, env: Env, juniorAnswer: string): string | null {
+  if (isStaff(event.member, env.CHART_ROLES)) return null;
+  return isStaff(event.member, modRolesOf(env)) ? juniorAnswer : NotStaff;
 }
 
 // who ran it and who it's for, or the reason it can't be done to them
@@ -241,25 +250,18 @@ export function line(icon: string, what: string, target: Person, rest: string, r
   return reason ? `${head}\n> ${reason}` : head;
 }
 
-// mochy says it out loud where the mod ran the command, even when the command itself stays hidden
-async function announceBan(env: Env, event: Interaction, who: Involved, reason: string): Promise<string> {
-  if (!event.channel_id) return "";
-  try {
-    await botWrite(env, "POST", `/channels/${event.channel_id}/messages`, { content: `**${who.target.name}** was banned by moderator **${who.mod.name}** because ${reason}`, allowed_mentions: { parse: [] } });
-    return "";
-  } catch (e) {
-    console.log(`couldn't say the ban in ${event.channel_id}: ${(e as Error).message}`);
-    return " I couldn't say it in this channel, I need Send Messages here.";
-  }
+function dmTrouble(target: Target, done: { dmSent: boolean }): string {
+  if (!target.member) return "They're not in the server, so I couldn't DM them.";
+  return done.dmSent ? "" : "I couldn't DM them, their DMs are probably closed.";
 }
 
-function dmNote(target: Target, done: { dmSent: boolean }): string {
-  if (!target.member) return " They're not in the server, so no DM.";
-  return done.dmSent ? " They got the DM." : " I couldn't DM them, their DMs are probably closed.";
+export function logTrouble(logged: boolean): string {
+  return logged ? "" : "I couldn't write it in the ban log.";
 }
 
-export function logNote(logged: boolean): string {
-  return logged ? "" : " I couldn't write it in #mochy-ban-log though.";
+// what only the mod hears next to the public message, or nothing when it all went fine
+export function aside(...notes: string[]): string | undefined {
+  return notes.filter(Boolean).join(" ") || undefined;
 }
 
 export function couldNot(e: unknown, verb: string, target: Person, permission: string): string {

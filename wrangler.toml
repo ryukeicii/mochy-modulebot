@@ -58,6 +58,8 @@ PUBLISHER_ROLE = "1573471059636654090"
 CHART_ROLES = "916499311083266119,916496733456977962"
 # roles that get the mod commands (/ban, /mute, /warn, /lock and their revokes) but nothing else: the happy junior mods
 MOD_ROLES = "1581339389278290000"
+# where /ban, /mute, /warn and /lock leave their lines; without it the bot finds or makes a channel called mochy-ban-log
+BAN_LOG_CHANNEL = "1581334919441940681"
 # where mochy waits for the sign-in to come back
 APP_REDIRECT = "mochy-modules://signed-in"
 # public custom domain attached to the ASSETS r2 bucket, so icon and picture loads skip the worker
