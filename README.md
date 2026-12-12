@@ -50,11 +50,11 @@ something's wrong, only you see why.
 | `/help` | Lists every command and what it does, only for whoever asked. |
 
 The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES` or `MOD_ROLES` (the junior mods), the server's owner and its admins.
-Junior mods can't `/ban` or `/revokeban`; they only ban through `/warn`'s steps. When one works, the bot says what happened
+Junior mods can't `/ban` or `/revokeban`; they only ban through `/warn`'s steps. When one works, the bot posts a card saying what happened
 in the channel for everyone ("**X** was banned by moderator **Y** because Z"); when something's wrong, or there's something
 only the mod should know (their DMs were closed), only the mod sees it. `/warnings` stays private. Nobody can use them on the
-owner or an admin, and mods can't use them on other staff or on anyone whose top role is as high as theirs. Each one writes
-a line in the channel `BAN_LOG_CHANNEL` points at; without it the bot finds one called `#mochy-ban-log`, or makes it
+owner or an admin, and mods can't use them on other staff or on anyone whose top role is as high as theirs. Each one also posts
+a card with who, who did it and the DM's fate in the channel `BAN_LOG_CHANNEL` points at; without it the bot finds one called `#mochy-ban-log`, or makes it
 (visible only to staff).
 
 Every command's name, its short line in Discord and its line in `/help` live in `src/catalog.ts`, which `npm run register`

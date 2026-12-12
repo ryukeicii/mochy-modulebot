@@ -48,7 +48,7 @@ export interface Interaction {
 
 // the people a user option points at; members only for those still in the server
 export interface Resolved {
-  users?: Record<string, { id: string; username: string; global_name?: string | null }>;
+  users?: Record<string, { id: string; username: string; global_name?: string | null; avatar?: string | null }>;
   members?: Record<string, { roles: string[]; nick?: string | null; communication_disabled_until?: string | null }>;
 }
 
@@ -63,6 +63,8 @@ export interface InteractionOption {
 // done ones go out as a public message in the post; a note is extra for whoever ran it
 export interface Outcome {
   text: string;
+  // a done command's public message as a card instead of plain words
+  embed?: unknown;
   done?: boolean;
   note?: string;
 }

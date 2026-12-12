@@ -3,14 +3,14 @@
 import type { Interaction, InteractionOption, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
 import { modRolesOf, type Env } from "./env.ts";
-import { aside, auditReason, couldNot, involved, line, logTrouble, mayBan, moderator, NotStaff, targetOf, text, type Person, type Warning } from "./moderation.ts";
-import { modLog } from "./modlog.ts";
+import { aside, auditReason, couldNot, involved, logTrouble, mayBan, moderator, NotStaff, people, targetOf, text, type Person, type Warning } from "./moderation.ts";
+import { card, field, Looks, modLog } from "./modlog.ts";
 import { isStaff } from "./permissions.ts";
 import { deleteKey, getJson, putJson } from "./store.ts";
 
 interface Ban {
   reason: string | null;
-  user: { id: string; username: string; global_name?: string | null };
+  user: { id: string; username: string; global_name?: string | null; avatar?: string | null };
 }
 
 // discord lists at most this many bans in one go, which is plenty to pick from
@@ -24,7 +24,7 @@ export async function revokeBanCommand(event: Interaction, env: Env): Promise<Ou
   if (!typed) return { text: "Pick someone from the list first." };
   const ban = /^\d+$/.test(typed) ? await bot<Ban>(env, `/guilds/${env.GUILD_ID}/bans/${typed}`).catch(() => null) : await banNamed(env, typed);
   if (!ban) return { text: `I can't find a ban for **${typed}**. Pick them from the list.` };
-  const target: Person = { id: ban.user.id, name: nameOf(ban.user) };
+  const target: Person = { id: ban.user.id, name: nameOf(ban.user), avatar: ban.user.avatar ?? null };
   const mod = moderator(event);
   const reason = text(event, "reason");
   try {
@@ -34,8 +34,9 @@ export async function revokeBanCommand(event: Interaction, env: Env): Promise<Ou
     return { text: couldNot(e, "unban", target, "Ban Members") };
   }
   await deleteKey(env, `tempban:${target.id}`);
-  const logged = await modLog(env, line("✅", "Revoked the ban on", target, `by <@${mod.id}>`, reason));
-  return { text: `**${target.name}**'s ban was revoked by moderator **${mod.name}**${because(reason)}. They can come back in.`, done: true, note: aside(logTrouble(logged)) };
+  const news = `**${target.name}**'s ban was revoked by moderator **${mod.name}**${because(reason)}. They can come back in.`;
+  const logged = await modLog(env, card(Looks.unban, news, people({ target, mod }), target));
+  return { text: news, embed: card(Looks.unban, news, [], target), done: true, note: aside(logTrouble(logged)) };
 }
 
 export async function revokeMuteCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -48,8 +49,9 @@ export async function revokeMuteCommand(event: Interaction, env: Env): Promise<O
   } catch (e) {
     return { text: couldNot(e, "unmute", who.target, "Timeout Members") };
   }
-  const logged = await modLog(env, line("🔊", "Revoked the mute on", who.target, `by <@${who.mod.id}>`, reason));
-  return { text: `**${who.target.name}**'s mute was revoked by moderator **${who.mod.name}**${because(reason)}. They can talk again.`, done: true, note: aside(logTrouble(logged)) };
+  const news = `**${who.target.name}**'s mute was revoked by moderator **${who.mod.name}**${because(reason)}. They can talk again.`;
+  const logged = await modLog(env, card(Looks.unmute, news, people(who), who.target));
+  return { text: news, embed: card(Looks.unmute, news, [], who.target), done: true, note: aside(logTrouble(logged)) };
 }
 
 // drops the picked warning, or the latest; the next one then lands a step lower, but a mute or ban it brought stays
@@ -65,9 +67,10 @@ export async function revokeWarnCommand(event: Interaction, env: Env): Promise<O
   if (warnings.length) await putJson(env, key, warnings);
   else await deleteKey(env, key);
   const mod = moderator(event);
-  const logged = await modLog(env, line("↩️", `Revoked warning ${picked} from`, target, `by <@${mod.id}>`, gone.reason));
   const news = `**${target.name}**'s warning ${picked} (${gone.reason}) was revoked by moderator **${mod.name}**. They have ${warnings.length} left.`;
-  return { text: news, done: true, note: aside("A mute or ban it brought stays, so lift that with /revokemute or /revokeban.", logTrouble(logged)) };
+  const left = field("Warnings left", String(warnings.length));
+  const logged = await modLog(env, card(Looks.unwarn, news, [...people({ target, mod }), left], target));
+  return { text: news, embed: card(Looks.unwarn, news, [left], target), done: true, note: aside("A mute or ban it brought stays, so lift that with /revokemute or /revokeban.", logTrouble(logged)) };
 }
 
 // the dropdown under /revokeban: everyone banned whose name or id fits what's typed so far

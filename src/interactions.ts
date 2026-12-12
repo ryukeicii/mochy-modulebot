@@ -84,7 +84,7 @@ async function answer(event: Interaction, env: Env, run: (event: Interaction, en
       return;
     }
     if (!outcome.done) return;
-    await followUp(app, token, outcome.text);
+    await followUp(app, token, outcome.embed ? { embeds: [outcome.embed] } : outcome.text);
     // with a note to keep, the private answer stays; otherwise it's cleared so only the public one is left
     if (!outcome.note) await deleteReply(app, token);
   } catch (e) {

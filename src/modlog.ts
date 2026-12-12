@@ -1,4 +1,4 @@
-// telling people what the mods did: a dm to whoever got banned, muted or warned, and a line in #mochy-ban-log for the staff
+// telling people what the mods did: a dm to whoever got banned, muted or warned, and a card in the ban log for the staff
 
 import { bot, botWrite, DiscordError } from "./discord.ts";
 import { modRolesOf, type Env } from "./env.ts";
@@ -9,6 +9,45 @@ const LogKey = "ban_log_channel";
 const ViewChannel = 1n << 10n;
 const SendMessages = 1n << 11n;
 const ReadHistory = 1n << 16n;
+
+export interface Field {
+  name: string;
+  value: string;
+  inline?: boolean;
+}
+
+export interface Card {
+  title: string;
+  description: string;
+  color: number;
+  fields?: Field[];
+  thumbnail?: { url: string };
+  timestamp: string;
+}
+
+// each action's title and colour: red bans, amber mutes, yellow warnings, green revokes, blurple locks
+export const Looks = {
+  ban: { title: "🔨 Banned", color: 0xed4245 },
+  mute: { title: "🔇 Muted", color: 0xf0b232 },
+  warn: { title: "⚠️ Warned", color: 0xfee75c },
+  unban: { title: "✅ Ban revoked", color: 0x57f287 },
+  unmute: { title: "🔊 Mute revoked", color: 0x57f287 },
+  unwarn: { title: "↩️ Warning revoked", color: 0x57f287 },
+  banEnded: { title: "✅ Ban ran out", color: 0x57f287 },
+  lock: { title: "🔒 Channel locked", color: 0x5865f2 },
+  unlock: { title: "🔓 Channel unlocked", color: 0x5865f2 },
+  lockEnded: { title: "🔓 Lock ran out", color: 0x5865f2 },
+};
+
+// one card per action, with the member's picture when they have one; the log's copy just gets more fields
+export function card(look: { title: string; color: number }, description: string, fields: Field[] = [], who?: { id: string; avatar?: string | null }): Card {
+  const picture = who?.avatar ? { thumbnail: { url: `https://cdn.discordapp.com/avatars/${who.id}/${who.avatar}.png?size=128` } } : {};
+  return { title: look.title, description, color: look.color, ...(fields.length ? { fields } : {}), ...picture, timestamp: new Date().toISOString() };
+}
+
+export function field(name: string, value: string): Field {
+  return { name, value, inline: true };
+}
 
 export interface SentDm {
   channel: string;
@@ -33,12 +72,12 @@ export async function unsendDm(env: Env, sent: SentDm): Promise<void> {
 }
 
 // false when there's nowhere to write, so the mod hears the log missed it
-export async function modLog(env: Env, content: string): Promise<boolean> {
+export async function modLog(env: Env, entry: Card): Promise<boolean> {
   for (const fresh of [false, true]) {
     const channel = await logChannel(env, fresh);
     if (!channel) return false;
     try {
-      await botWrite(env, "POST", `/channels/${channel}/messages`, { content, allowed_mentions: { parse: [] } });
+      await botWrite(env, "POST", `/channels/${channel}/messages`, { embeds: [entry], allowed_mentions: { parse: [] } });
       return true;
     } catch (e) {
       console.log(`couldn't write in #${LogName}: ${(e as Error).message}`);

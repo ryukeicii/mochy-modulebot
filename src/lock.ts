@@ -4,7 +4,7 @@ import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite } from "./discord.ts";
 import { describeSpan, Forever, inWords, parseDuration } from "./duration.ts";
 import { modRolesOf, type Env } from "./env.ts";
-import { modLog } from "./modlog.ts";
+import { card, field, Looks, modLog, type Card } from "./modlog.ts";
 import { aside, logTrouble, moderator, NotStaff } from "./moderation.ts";
 import type { Overwrite } from "./permissions.ts";
 import { isStaff } from "./permissions.ts";
@@ -62,9 +62,12 @@ export async function lockCommand(event: Interaction, env: Env): Promise<Outcome
   }
   await putJson(env, `lock:${channel.id}`, state);
   // the public answer lands where the command ran, so a lock from somewhere else is said in the channel itself too
-  if (channel.type !== Forum && channel.id !== event.channel_id) await say(env, channel.id, `🔒 This channel is locked ${describeSpan(span)}.${reason ? ` ${reason}` : ""}`);
-  const logged = await modLog(env, `🔒 **Locked** <#${channel.id}> ${describeSpan(span)}, by <@${mod.id}>${reason ? `\n> ${reason}` : ""}`);
-  return { text: `🔒 <#${channel.id}> was locked ${describeSpan(span)} by moderator **${mod.name}**${reason ? ` because ${reason}` : ""}.`, done: true, note: aside(logTrouble(logged)) };
+  const because = reason ? ` because ${reason}` : "";
+  if (channel.type !== Forum && channel.id !== event.channel_id) await say(env, channel.id, card(Looks.lock, `This channel is locked ${describeSpan(span)}${because}. Hang tight.`));
+  const news = `<#${channel.id}> was locked ${describeSpan(span)} by moderator **${mod.name}**${because}.`;
+  const length = field("Duration", span === Forever ? "Until /unlock" : inWords(span));
+  const logged = await modLog(env, card(Looks.lock, news, [field("Channel", `<#${channel.id}>`), field("Moderator", `<@${mod.id}>`), length]));
+  return { text: news, embed: card(Looks.lock, news, [length]), done: true, note: aside(logTrouble(logged)) };
 }
 
 export async function unlockCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -74,8 +77,9 @@ export async function unlockCommand(event: Interaction, env: Env): Promise<Outco
   if (!state) return { text: `<#${channelId}> isn't locked.` };
   if (!(await unlock(env, channelId, state, channelId !== event.channel_id))) return { text: `Discord won't let me unlock <#${channelId}>. I need the Manage Roles permission there.` };
   const mod = moderator(event);
-  const logged = await modLog(env, `🔓 **Unlocked** <#${channelId}>, by <@${mod.id}>`);
-  return { text: `🔓 <#${channelId}> was unlocked by moderator **${mod.name}**. Chat away!`, done: true, note: aside(logTrouble(logged)) };
+  const news = `<#${channelId}> was unlocked by moderator **${mod.name}**. Chat away!`;
+  const logged = await modLog(env, card(Looks.unlock, news, [field("Channel", `<#${channelId}>`), field("Moderator", `<@${mod.id}>`)]));
+  return { text: news, embed: card(Looks.unlock, news), done: true, note: aside(logTrouble(logged)) };
 }
 
 // the cron opens channels whose lock ran out
@@ -83,7 +87,7 @@ export async function liftEndedLocks(env: Env): Promise<void> {
   const locks = await listJsonByPrefix<LockState>(env, "lock:");
   for (const [id, state] of locks) {
     if (state.until === null || state.until > Date.now()) continue;
-    if (await unlock(env, id, state, true)) await modLog(env, `🔓 **Unlocked** <#${id}> because its lock ran out after ${inWords(state.span ?? 0)}`);
+    if (await unlock(env, id, state, true)) await modLog(env, card(Looks.lockEnded, `<#${id}>'s lock ran out after ${inWords(state.span ?? 0)}.`, [field("Channel", `<#${id}>`)]));
   }
 }
 
@@ -112,7 +116,7 @@ function lockedOverwrites(channel: Channel, env: Env): Overwrite[] {
 async function unlock(env: Env, channelId: string, state: LockState, tellChannel: boolean): Promise<boolean> {
   if (!(await restore(env, channelId, state))) return false;
   await deleteKey(env, `lock:${channelId}`);
-  if (tellChannel) await say(env, channelId, "🔓 Unlocked, chat away!");
+  if (tellChannel) await say(env, channelId, card(Looks.unlock, "Unlocked, chat away!"));
   return true;
 }
 
@@ -133,8 +137,8 @@ async function restore(env: Env, channelId: string, state: LockState): Promise<b
 }
 
 // forums have nowhere to say it, and a notice that fails shouldn't undo the lock
-async function say(env: Env, channelId: string, content: string): Promise<void> {
-  await botWrite(env, "POST", `/channels/${channelId}/messages`, { content, allowed_mentions: { parse: [] } }).catch(() => {});
+async function say(env: Env, channelId: string, notice: Card): Promise<void> {
+  await botWrite(env, "POST", `/channels/${channelId}/messages`, { embeds: [notice], allowed_mentions: { parse: [] } }).catch(() => {});
 }
 
 function option(event: Interaction, name: string): string {

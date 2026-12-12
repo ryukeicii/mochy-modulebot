@@ -1,10 +1,10 @@
-// the mod tools: /ban, /mute and /warn with its steps, each with a dm to whoever got it, a line in the ban log and the news said in the channel; staff only, and only they see what went wrong
+// the mod tools: /ban, /mute and /warn with its steps, each with a dm to whoever got it, a card in the ban log and one in the channel; staff only, and only they see what went wrong
 
 import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
 import { Day, describeSpan, Forever, inWords, Minute, ordinal, parseDuration, type Span } from "./duration.ts";
 import { modRolesOf, type Env } from "./env.ts";
-import { dm, modLog, unsendDm } from "./modlog.ts";
+import { card, dm, field, Looks, modLog, unsendDm, type Field } from "./modlog.ts";
 import { Administrator, isStaff } from "./permissions.ts";
 import { deleteKey, getJson, listJsonByPrefix, putJson } from "./store.ts";
 
@@ -51,6 +51,7 @@ const MuteNotes: Array<(p: NoteParts) => string> = [
 export interface Person {
   id: string;
   name: string;
+  avatar?: string | null;
 }
 
 export interface Target extends Person {
@@ -91,9 +92,11 @@ export async function banCommand(event: Interaction, env: Env): Promise<Outcome>
   const note = pick(BanNotes)({ span: describeSpan(span), mod: who.mod.name, reason });
   const done = await punish(env, who, { kind: "ban", span, deleteSeconds }, reason, note);
   if (typeof done === "string") return { text: done };
-  const wiped = deleteSeconds ? `, and their messages from the last ${inWords(deleteSeconds * 1000).replace(/^1 /, "")} are gone` : "";
-  const logged = await modLog(env, line("🔨", "Banned", who.target, `${describeSpan(span)}, by <@${who.mod.id}>${wiped}`, reason));
-  return { text: `**${who.target.name}** was banned by moderator **${who.mod.name}** because ${reason}`, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
+  const news = `**${who.target.name}** was banned by moderator **${who.mod.name}** because ${reason}`;
+  const length = field("Duration", span === Forever ? "Forever" : inWords(span));
+  const wiped = deleteSeconds ? [field("Messages deleted", `Last ${inWords(deleteSeconds * 1000).replace(/^1 /, "")}`)] : [];
+  const logged = await modLog(env, card(Looks.ban, news, [...people(who), length, ...wiped, dmField(who.target, done)], who.target));
+  return { text: news, embed: card(Looks.ban, news, [length], who.target), done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 export async function muteCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -106,8 +109,10 @@ export async function muteCommand(event: Interaction, env: Env): Promise<Outcome
   const note = pick(MuteNotes)({ span: describeSpan(span), mod: who.mod.name, reason });
   const done = await punish(env, who, { kind: "mute", ms: span }, reason, note);
   if (typeof done === "string") return { text: done };
-  const logged = await modLog(env, line("🔇", "Muted", who.target, `${describeSpan(span)}, by <@${who.mod.id}>`, reason));
-  return { text: `**${who.target.name}** was muted ${describeSpan(span)} by moderator **${who.mod.name}** because ${reason}`, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
+  const news = `**${who.target.name}** was muted ${describeSpan(span)} by moderator **${who.mod.name}** because ${reason}`;
+  const length = field("Duration", inWords(span));
+  const logged = await modLog(env, card(Looks.mute, news, [...people(who), length, dmField(who.target, done)], who.target));
+  return { text: news, embed: card(Looks.mute, news, [length], who.target), done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 // each warning counts up and brings its own step; the count is only kept once the step worked
@@ -123,10 +128,12 @@ export async function warnCommand(event: Interaction, env: Env): Promise<Outcome
   const done = await punish(env, who, step, reason, note);
   if (typeof done === "string") return { text: done };
   await putJson(env, key, [...warnings, { reason, by: who.mod.id, at: Date.now() }]);
-  const logged = await modLog(env, line("⚠️", `Warning ${count} for`, who.target, `by <@${who.mod.id}>, so they're ${described(step)}`, reason));
   const what = step.kind === "ban" ? "banned" : "warned";
   const news = `**${who.target.name}** was ${what} by moderator **${who.mod.name}** because ${reason}. That's their ${ordinal(count)} warning, so they're ${described(step)}.`;
-  return { text: news, done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
+  const look = step.kind === "ban" ? Looks.ban : Looks.warn;
+  const steps = [field("Warning", capitalized(ordinal(count))), field("So they're", described(step))];
+  const logged = await modLog(env, card(look, news, [...people(who), ...steps, dmField(who.target, done)], who.target));
+  return { text: news, embed: card(look, news, steps, who.target), done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
 export async function warningsCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -152,7 +159,7 @@ export async function liftEndedBans(env: Env): Promise<void> {
       }
     }
     await deleteKey(env, `tempban:${id}`);
-    await modLog(env, line("✅", "Unbanned", { id, name: ban.name }, `because their ban ran out after ${inWords(ban.span)}`));
+    await modLog(env, card(Looks.banEnded, `**${ban.name}**'s ban ran out after ${inWords(ban.span)}. They can come back in.`, [field("Member", `<@${id}>`)]));
   }
 }
 
@@ -224,7 +231,7 @@ export function targetOf(event: Interaction): Target {
   const id = String(event.data?.options?.find((o) => o.name === "user")?.value ?? "");
   const user = event.data?.resolved?.users?.[id];
   const member = event.data?.resolved?.members?.[id] ?? null;
-  return { id, name: member?.nick || user?.global_name || user?.username || id, member };
+  return { id, name: member?.nick || user?.global_name || user?.username || id, avatar: user?.avatar ?? null, member };
 }
 
 export function moderator(event: Interaction): Person {
@@ -244,10 +251,17 @@ export function auditReason(mod: Person, reason: string): string {
   return `${mod.name}: ${reason}`;
 }
 
-// a line in the ban log, the reason quoted under it; mentions there never ping anyone
-export function line(icon: string, what: string, target: Person, rest: string, reason?: string): string {
-  const head = `${icon} **${what}** <@${target.id}> (${target.name}) ${rest}`;
-  return reason ? `${head}\n> ${reason}` : head;
+// who it was and who did it, for the ban log's copy; mentions in a card never ping anyone
+export function people(who: { target: Person; mod: Person }): Field[] {
+  return [field("Member", `<@${who.target.id}>`), field("Moderator", `<@${who.mod.id}>`)];
+}
+
+function dmField(target: Target, done: { dmSent: boolean }): Field {
+  return field("DM", !target.member ? "Not in the server" : done.dmSent ? "Sent" : "Closed");
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function dmTrouble(target: Target, done: { dmSent: boolean }): string {

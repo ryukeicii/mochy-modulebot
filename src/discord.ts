@@ -55,9 +55,13 @@ export async function tokens(env: Env, grant: Record<string, string>): Promise<T
   return json<Tokens>(await call("/oauth2/token", "", { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" } }));
 }
 
+// a message the bot sends: plain words, or embeds like the mod commands' cards
+export type MessageBody = { content?: string; embeds?: unknown[] };
+
 // a slash command's own answers; the interaction's token is the key, so the bot needs no right to post in the channel
-async function webhook(method: string, path: string, content?: string): Promise<void> {
-  const body = content === undefined ? undefined : JSON.stringify({ content, allowed_mentions: { parse: [] } });
+async function webhook(method: string, path: string, message?: string | MessageBody): Promise<void> {
+  const payload = typeof message === "string" ? { content: message } : message;
+  const body = payload === undefined ? undefined : JSON.stringify({ ...payload, allowed_mentions: { parse: [] } });
   const response = await call(path, "", { method, body, headers: { "Content-Type": "application/json" } });
   if (!response.ok) throw new DiscordError(response.status, await response.text());
 }
@@ -67,8 +71,8 @@ export const editReply = (applicationId: string, token: string, content: string)
   webhook("PATCH", `/webhooks/${applicationId}/${token}/messages/@original`, content);
 
 // a new message everyone in the channel sees
-export const followUp = (applicationId: string, token: string, content: string) =>
-  webhook("POST", `/webhooks/${applicationId}/${token}`, content);
+export const followUp = (applicationId: string, token: string, message: string | MessageBody) =>
+  webhook("POST", `/webhooks/${applicationId}/${token}`, message);
 
 export const deleteReply = (applicationId: string, token: string) =>
   webhook("DELETE", `/webhooks/${applicationId}/${token}/messages/@original`);
