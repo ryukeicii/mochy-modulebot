@@ -7,6 +7,7 @@ import { deleteBlob, deleteKey, getJson, putBlob, putJson } from "./store.ts";
 // discord's own picture links run out after a day, so each picture is copied; this keeps one quick to load
 export const MaxPictureBytes = 8 * 1024 * 1024;
 export const MaxPreviews = 8;
+export const MaxDescription = 1500;
 
 export interface Picture {
   id: string;

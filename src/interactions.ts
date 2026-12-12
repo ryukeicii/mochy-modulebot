@@ -4,6 +4,7 @@ import { autoReplyChoices } from "./autoreply.ts";
 import { commandNamed, helpText } from "./catalog.ts";
 import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
+import { descriptionBox, descriptionFromBox, isDescriptionBox, wantsBox } from "./description.ts";
 import { deleteReply, editReply, followUp } from "./discord.ts";
 import type { Context, Env } from "./env.ts";
 import { handlePromptComponent } from "./prompt.ts";
@@ -13,10 +14,12 @@ const Ping = 1;
 const Command = 2;
 const Component = 3;
 const Autocomplete = 4;
+const BoxSent = 5;
 const Pong = 1;
 const Answer = 4;
 const ThinkingAnswer = 5;
 const Choices = 8;
+const OpenBox = 9;
 // only the person who ran the command sees this answer, so mistakes don't fill a post with bot chatter
 const OnlyYou = 1 << 6;
 
@@ -53,6 +56,15 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   }
   if (event.type === Command && event.data?.name === "purge") {
     ctx.waitUntil(purgeAnswer(event, env));
+    return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
+  }
+  // a box has to be the very first answer, so it can't say "thinking" before it
+  if (event.type === Command && event.data?.name === "description" && wantsBox(event)) {
+    const box = await descriptionBox(event, env).catch(() => "Something went wrong reading this post. Try again in a minute.");
+    return reply(typeof box === "string" ? { type: Answer, data: { content: box, flags: OnlyYou } } : { type: OpenBox, data: box });
+  }
+  if (event.type === BoxSent && isDescriptionBox(event)) {
+    ctx.waitUntil(answer(event, env, descriptionFromBox));
     return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
   }
   const run = event.type === Command ? Commands[event.data?.name ?? ""] : undefined;

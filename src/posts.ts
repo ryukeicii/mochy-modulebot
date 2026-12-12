@@ -19,6 +19,12 @@ export function cleanTitle(title: string): string {
   return title.replace(/^(\s*\[[^\]]*\]\s*)+/, "").trim() || title.trim();
 }
 
+// a post's id from its link or bare id, or the post the command ran in when it's left empty
+export function postIdFrom(input: string, here: string | undefined): string | null {
+  if (!input) return here ?? null;
+  return input.match(/discord(?:app)?\.com\/channels\/\d+\/(\d+)/)?.[1] ?? (/^\d+$/.test(input) ? input : null);
+}
+
 export function isPaid(tagNames: string[], forumPaid: boolean): boolean {
   return forumPaid || tagNames.some((name) => /paid|premium/i.test(name));
 }

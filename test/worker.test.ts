@@ -344,7 +344,9 @@ async function slash(body: Record<string, unknown>, sign = true): Promise<{ stat
 
 // what a done command looks like: the private answer, the public message, and the private answer cleared away
 const done = (text: string) => `${text} | public: ${text} | private answer cleared`;
-const updated = done("Updated **Liquid Glass** to 2.2.");
+// a publish or an update says it privately in words, then posts its card for everyone
+const carded = (text: string, card: string) => `${text} | public: ${card} | private answer cleared`;
+const updated = carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] ");
 
 const command = (name: string, who: string, message: string, permissions = "0", channel = "1001") =>
   slash({ type: 2, channel_id: channel, data: { name, options: [{ name: "message", value: message }] }, member: { user: { id: who }, permissions } });
@@ -390,7 +392,7 @@ test("publishing fills the store page", async () => {
   assert.match((await command("update", "maker2", "3004", "0", "3001")).answer ?? "", /Run \/publish on it first/);
   assert.match((await command("publish", "maker2", "3001", "0", "3001")).answer ?? "", /at least one picture/);
 
-  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, done("Published **Unlisted Thing** 2.2."));
+  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, carded("Published **Unlisted Thing** 2.2.", "[📦 Unlisted Thing 2.2] Fresh look."));
   assert.deepEqual(rolesGiven, ["/guilds/g/members/maker2/roles/role-publisher"]);
   let store = await listed();
   assert.equal(store["3001"].name, "Unlisted Thing");
@@ -404,7 +406,7 @@ test("publishing fills the store page", async () => {
   assert.equal((await command("icon", "maker", "1004")).answer, done("New icon for **Liquid Glass**."));
   assert.match((await command("icon", "maker", "1002")).answer ?? "", /no pictures/);
   // a zip with a picture next to it updates the zip and makes the picture the banner
-  assert.equal((await command("update", "maker", "1004")).answer, done("Updated **Liquid Glass** to 2.2."));
+  assert.equal((await command("update", "maker", "1004")).answer, carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] "));
   store = await listed();
   assert.deepEqual(store["1001"].previews, ["https://feed.test/pictures/1001/pic2", "https://feed.test/pictures/1001/pic3"]);
   assert.equal(store["1001"].banner, "https://feed.test/pictures/1001/pic1");
@@ -446,7 +448,7 @@ test("publishing fills the store page", async () => {
 
   // without the right to hand out roles the publish still goes through, and only the publisher hears about the role
   roleFails = true;
-  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, "Published, but I couldn't hand out the publisher role. The bot needs Manage Roles, with its own role above that one. | public: Published **Renamed Thing** 2.2.");
+  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, "Published, but I couldn't hand out the publisher role. The bot needs Manage Roles, with its own role above that one. | public: [📦 Renamed Thing 2.2] Fresh look.");
 });
 
 test("publishing by link or as a web page, and hidden messages", async () => {
@@ -456,7 +458,7 @@ test("publishing by link or as a web page, and hidden messages", async () => {
   assert.match((await command("publish", "maker", "1006")).answer ?? "", /Turn on Message Content Intent/);
 
   roleFails = false;
-  assert.equal((await command("publishlink", "maker2", "3005", "0", "3001")).answer, done("Published **Renamed Thing**, added from its link."));
+  assert.equal((await command("publishlink", "maker2", "3005", "0", "3001")).answer, carded("Published **Renamed Thing**, added from its link.", "[📦 Renamed Thing] Get it here and enjoy"));
   let store = await listed();
   assert.equal(store["3001"].install, "link");
   assert.equal(store["3001"].link, "https://github.com/someone/glass-module");
@@ -467,7 +469,7 @@ test("publishing by link or as a web page, and hidden messages", async () => {
   assert.equal((await call("/modules/3001/zip", member)).status, 404, "a linked module has no zip to hand out");
   assert.match((await command("update", "maker2", "3004", "0", "3001")).answer ?? "", /published as a link/);
 
-  assert.equal((await command("publishweb", "maker2", "3006", "0", "3001")).answer, done("Published **Renamed Thing**, a web page."));
+  assert.equal((await command("publishweb", "maker2", "3006", "0", "3001")).answer, carded("Published **Renamed Thing**, a web page.", "[📦 Renamed Thing] Try it on ."));
   assert.match((await command("publishweb", "maker2", "3004", "0", "3001")).answer ?? "", /web page's link and at least one picture/);
 
   // the cron keeps a web module as it is, and a post whose messages all come back hidden keeps its zip instead of leaving the store
@@ -535,7 +537,7 @@ test("a module pack holds several zips and links", async () => {
   const member = await signIn("member");
   const listed = async () => Object.fromEntries(((await (await call("/modules", member)).json()) as { modules: Array<Record<string, any>> }).modules.map((m) => [m.id, m]));
   assert.match((await command("modulepack", "maker2", "3008", "0", "3001")).answer ?? "", /at least two modules/);
-  assert.equal((await command("modulepack", "maker2", "3007", "0", "3001")).answer, done("Published **Renamed Thing**, a pack of 4 modules."));
+  assert.equal((await command("modulepack", "maker2", "3007", "0", "3001")).answer, carded("Published **Renamed Thing**, a pack of 4 modules.", "[📦 Renamed Thing] Two looks and more: and"));
   const pack = (await listed())["3001"];
   assert.equal(pack.install, "pack");
   assert.equal(pack.description, "Two looks and more: and");
@@ -591,7 +593,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(postLinkPublish.answer, done("Published **Renamed Thing** 2.2."));
+  assert.equal(postLinkPublish.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] a glass for the bars"));
 
   // /publish [msg with description + picture] [msg with zip]
   const splitZip = await slash({
@@ -600,7 +602,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     data: { name: "publish", options: [{ name: "message", value: "3005" }, { name: "module", value: "3001" }] },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(splitZip.answer, done("Published **Renamed Thing** 2.2."));
+  assert.equal(splitZip.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] Get it here https://github.com/someone/glass-module and enjoy"));
   let store = await listed();
   let mod = store.modules.find((m) => m.id === "3001");
   assert.equal(mod?.install, "zip");
@@ -613,7 +615,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     data: { name: "publish", options: [{ name: "message", value: "3005" }, { name: "module", value: "https://github.com/someone/other-module" }] },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(splitLink.answer, done("Published **Renamed Thing**, added from its link."));
+  assert.equal(splitLink.answer, carded("Published **Renamed Thing**, added from its link.", "[📦 Renamed Thing] Get it here https://github.com/someone/glass-module and enjoy"));
   store = await listed();
   mod = store.modules.find((m) => m.id === "3001");
   assert.equal(mod?.install, "link");
@@ -710,12 +712,12 @@ test("prompt buttons publish, update, dismiss and reject outsiders", async () =>
 
   // author clicks Publish -> publishes and deletes the prompt message
   const pub = await click("maker2", "prompt:publish:3001:3004");
-  assert.equal(pub.answer, done("Published **Renamed Thing** 2.2."));
+  assert.equal(pub.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] Fresh look."));
   assert.equal(deletedMessages.at(-1), "/channels/3001/messages/7777");
 
   // author clicks Update -> updates and deletes the prompt message
   const upd = await click("maker", "prompt:update:1001:999", "1001", "7778");
-  assert.equal(upd.answer, done("Updated **Liquid Glass** to 2.2."));
+  assert.equal(upd.answer, carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] "));
   assert.equal(deletedMessages.at(-1), "/channels/1001/messages/7778");
 
   // author clicks Nah/Dismiss -> deletes prompt silently
@@ -842,7 +844,7 @@ test(".mochypck publishes, updates via range fetch, serves octet-stream, and wor
 
   // 1. split-message Publish button (starter has .mochypck + description, reply has banner)
   const pub = await click("prompt:publish:4001:4001:4002", "8001");
-  assert.equal(pub.answer, done("Published **Spotify Pack** 2.0.0."));
+  assert.equal(pub.answer, carded("Published **Spotify Pack** 2.0.0.", "[📦 Spotify Pack 2.0.0] Stream from Spotify."));
   assert.equal(deletedMessages.at(-1), "/channels/4001/messages/8001");
 
   const member = await signIn("member");
@@ -875,17 +877,17 @@ test(".mochypck publishes, updates via range fetch, serves octet-stream, and wor
   const beforeRange = packDownloads.range;
   const beforeFull = packDownloads.full;
   const upd = await click("prompt:update:4001:4003", "8002");
-  assert.equal(upd.answer, done("Updated **Spotify Pack** to 2.1.0."));
+  assert.equal(upd.answer, carded("Updated **Spotify Pack** to 2.1.0.", "[⬆️ Spotify Pack 2.1.0] Was 2.0.0 before."));
   assert.equal(packDownloads.range, beforeRange + 1, "used range request for .mochypck header");
   assert.equal(packDownloads.full, beforeFull, "skipped full payload download when pack has no icon");
 
   // 3. split-message Publish Link button (link message + banner reply)
   const pubLink = await click("prompt:publishlink:4001:4004:4002", "8003");
-  assert.equal(pubLink.answer, done("Published **Spotify Pack**, added from its link."));
+  assert.equal(pubLink.answer, carded("Published **Spotify Pack**, added from its link.", "[📦 Spotify Pack] Get it at"));
 
   // 4. split-message Publish Pack button (mixed .zip + .mochypck message + banner reply)
   const pubPack = await click("prompt:modulepack:4001:4005:4002", "8004");
-  assert.equal(pubPack.answer, done("Published **Spotify Pack**, a pack of 2 modules."));
+  assert.equal(pubPack.answer, carded("Published **Spotify Pack**, a pack of 2 modules.", "[📦 Spotify Pack] Zip plus binary pack"));
   const afterPack = (await (await call("/modules", member)).json()) as { modules: Array<Record<string, unknown>> };
   const bundle = afterPack.modules.find((m) => m.id === "4001") as { install: string; description: string; pack: Array<Record<string, unknown>> };
   assert.equal(bundle.install, "pack");
@@ -1275,4 +1277,33 @@ test("short names like /b, /ub and /uw run the real mod commands, dropdowns incl
   await putJson(env, "warns:someone", [{ reason: "loud", by: "keeper", at: 0 }]);
   const typing = await slash({ type: 4, data: { name: "uw", options: [{ name: "user", value: "someone" }, { name: "warning", value: "", focused: true }] }, member: keeper });
   assert.deepEqual(typing.data.choices, [{ name: "1. loud (1970-01-01)", value: 1 }]);
+});
+
+test("/description changes the store page's words, typed or in a box", async () => {
+  const maker = { user: { id: "maker" }, permissions: "0" };
+  const box = (value: string, who = maker) =>
+    slash({ type: 5, channel_id: "1001", data: { custom_id: "description:1001", components: [{ type: 1, components: [{ type: 4, custom_id: "text", value }] }] }, member: who });
+
+  // typed words go in straight away, \n making a new line
+  const typed = await slash({ type: 2, channel_id: "1001", data: { name: "description", options: [{ name: "text", value: "Glass for\\nevery bar" }] }, member: maker });
+  assert.equal(typed.answer, done("New description for **Liquid Glass**."));
+  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "Glass for\nevery bar");
+
+  // without words a box opens with the description so far
+  const opened = await slash({ type: 2, channel_id: "1001", data: { name: "description" }, member: maker });
+  assert.equal(opened.type, 9);
+  assert.equal(opened.data.custom_id, "description:1001");
+  assert.equal(opened.data.components[0].components[0].value, "Glass for\nevery bar");
+
+  // someone else's post gets a no instead of a box
+  const refused = await slash({ type: 2, channel_id: "1001", data: { name: "description" }, member: { user: { id: "fan" }, permissions: "0" } });
+  assert.equal(refused.type, 4);
+  assert.match(refused.data.content, /Only the person who made this post/);
+
+  // what comes back from the box is saved, and an empty box hands the store the module's own words again
+  assert.equal((await box("Clear glass")).answer, done("New description for **Liquid Glass**."));
+  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "Clear glass");
+  assert.equal((await box("")).answer, done("Cleared the store description for **Liquid Glass**."));
+  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "");
+  assert.match((await box("sneaky", { user: { id: "fan" }, permissions: "0" })).answer ?? "", /Only the person who made this post/);
 });

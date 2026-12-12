@@ -1,9 +1,9 @@
-// the module commands: /publish, /publishlink, /publishweb and /modulepack put a post in the store, /update swaps its zip, /unpublish removes it, and /preview, /banner and /icon set its store page's pictures
+// the module commands: /publish, /publishlink, /publishweb and /modulepack put a post in the store, /update swaps its zip, /unpublish removes it, /preview, /banner and /icon set its store page's pictures and /description its words
 
 import { attachmentsOf, bot, botWrite, looksHidden, textOf, type Attachment, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
 import { buildIndex, isZip, loadIndex, MaxZipBytes, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
-import { cleanTitle } from "./posts.ts";
+import { cleanTitle, postIdFrom } from "./posts.ts";
 import {
   ChartSize,
   CollectionKeys,
@@ -17,18 +17,17 @@ import {
   type CollectionKey,
 } from "./chart.ts";
 import { flushDownloads, loadDownloadCounts } from "./downloads.ts";
-import { deleteListing, dropPictures, isImage, loadListing, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
+import { deleteListing, dropPictures, isImage, loadListing, MaxDescription, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
-import { isStaff } from "./permissions.ts";
+import { isStaff, mayChangePost } from "./permissions.ts";
 import { downloadModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
 import { lockCommand, unlockCommand } from "./lock.ts";
 import { banCommand, muteCommand, warnCommand, warningsCommand } from "./moderation.ts";
 import { revokeBanCommand, revokeMuteCommand, revokeWarnCommand } from "./revoke.ts";
+import { publishedCard, updatedCard } from "./announce.ts";
+import { descriptionCommand } from "./description.ts";
 
-// mods can change anyone's post: administrator, manage messages or manage threads
-const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
-const MaxDescription = 1500;
 // a pack reads every archive in one go, so it stays small enough to finish well inside a worker's limits
 const MaxPackItems = 10;
 
@@ -42,7 +41,7 @@ export interface Interaction {
   token: string;
   channel_id?: string;
   message?: { id: string };
-  data?: { name?: string; custom_id?: string; options?: InteractionOption[]; resolved?: Resolved };
+  data?: { name?: string; custom_id?: string; options?: InteractionOption[]; resolved?: Resolved; components?: BoxRow[] };
   member?: { user: { id: string; username?: string; global_name?: string | null }; nick?: string | null; permissions: string; roles?: string[] };
 }
 
@@ -50,6 +49,12 @@ export interface Interaction {
 export interface Resolved {
   users?: Record<string, { id: string; username: string; global_name?: string | null; avatar?: string | null }>;
   members?: Record<string, { roles: string[]; nick?: string | null; communication_disabled_until?: string | null }>;
+}
+
+// what a submitted box sends back: rows of inputs, or a label around one
+export interface BoxRow {
+  components?: Array<{ custom_id: string; value?: string }>;
+  component?: { custom_id: string; value?: string };
 }
 
 // a subcommand carries its own options; focused marks what someone is typing into for autocomplete
@@ -86,6 +91,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   preview: (event, env) => withTarget(event, env, (target) => preview(target, env, boolOption(event, "addimage"))),
   banner: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "banner")),
   icon: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "icon")),
+  description: descriptionCommand,
   unpublish,
   setchart: setChart,
   chart: chartCommand,
@@ -122,8 +128,7 @@ async function findTarget(event: Interaction, env: Env): Promise<Target | string
   if (!userId || !where) return "Give me the message: copy its link, or its id when you're in the post.";
   const thread = await bot<Thread>(env, `/channels/${where.channel}`).catch(() => null);
   if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return "That message isn't in a module post.";
-  const isMod = (BigInt(event.member?.permissions ?? "0") & ModBits) !== 0n;
-  if (thread.owner_id !== userId && !isMod) return "Only the person who made this post can change it.";
+  if (!mayChangePost(event.member, thread.owner_id)) return "Only the person who made this post can change it.";
   const message = await bot<Message>(env, `/channels/${thread.id}/messages/${where.message}`).catch(() => null);
   if (!message) return "I couldn't find that message.";
   if (looksHidden(message)) return "I can't see what's in messages right now. Turn on Message Content Intent for the bot in the Developer Portal (Bot page), then try again.";
@@ -211,7 +216,8 @@ async function publishZip(thread: Thread, infoMessage: Message, zipMessage: Mess
   };
   await changeListing(env, thread.id, old, listing);
   const module = await refreshPost(env, thread, read);
-  return { text: `Published **${nameOf(module, thread)}**${read.version ? ` ${read.version}` : ""}.`, done: true, note: await giveRole(env, thread.owner_id) };
+  const name = nameOf(module, thread);
+  return { text: `Published **${name}**${read.version ? ` ${read.version}` : ""}.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
 }
 
 // a module published with a link and a picture (on one message, or split across two); the store adds it from the link, or opens the page for a web one
@@ -252,8 +258,9 @@ async function publishWithLink(thread: Thread, message: Message, banner: Attachm
   };
   await changeListing(env, thread.id, old, listing);
   const module = await refreshPost(env, thread);
+  const name = nameOf(module, thread);
   const how = install === "link" ? "added from its link" : "a web page";
-  return { text: `Published **${nameOf(module, thread)}**, ${how}.`, done: true, note: await giveRole(env, thread.owner_id) };
+  return { text: `Published **${name}**, ${how}.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
 }
 
 // the first web address in a message, including bare github.com links, without brackets or trailing punctuation
@@ -292,12 +299,15 @@ async function update({ thread, message }: Target, env: Env): Promise<Outcome> {
   if (!files.some(isZip)) return { text: "I couldn't find a .zip or .mochypck on that message." };
   const picture = files.find(isImage);
   if (picture && tooBig(picture)) return { text: tooBigText(picture) };
+  const oldVersion = (await loadIndex(env))?.modules.find((m) => m.id === thread.id)?.version ?? null;
   const read = await pickZip(env, thread, message);
   if (!read) return { text: NotAModule };
   // a picture next to the new zip becomes the banner
-  if (picture) await changeListing(env, thread.id, old, { ...old, banner: await savePicture(env, thread.id, picture) });
+  const listing = picture ? { ...old, banner: await savePicture(env, thread.id, picture) } : old;
+  if (picture) await changeListing(env, thread.id, old, listing);
   const module = await refreshPost(env, thread, read);
-  return { text: `Updated **${nameOf(module, thread)}**${read.version ? ` to ${read.version}` : ""}.`, done: true };
+  const name = nameOf(module, thread);
+  return { text: `Updated **${name}**${read.version ? ` to ${read.version}` : ""}.`, embed: updatedCard(env, thread.id, name, module, listing, oldVersion), done: true };
 }
 
 async function preview({ thread, message }: Target, env: Env, addImage = false): Promise<Outcome> {
@@ -347,14 +357,11 @@ async function onePicture({ thread, message }: Target, env: Env, part: "banner" 
 async function unpublish(event: Interaction, env: Env): Promise<Outcome> {
   const userId = event.member?.user.id;
   const input = option(event, "post");
-  const postId = input
-    ? input.match(/discord(?:app)?\.com\/channels\/\d+\/(\d+)/)?.[1] ?? (/^\d+$/.test(input) ? input : null)
-    : event.channel_id ?? null;
+  const postId = postIdFrom(input, event.channel_id);
   if (!userId || !postId) return { text: "Run this inside a module post, or pass the post's link or id." };
   const thread = await bot<Thread>(env, `/channels/${postId}`).catch(() => null);
   if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return { text: "That isn't a module post." };
-  const isMod = (BigInt(event.member?.permissions ?? "0") & ModBits) !== 0n;
-  if (thread.owner_id !== userId && !isMod) return { text: "Only the person who made this post can remove it." };
+  if (!mayChangePost(event.member, thread.owner_id)) return { text: "Only the person who made this post can remove it." };
   const old = await loadListing(env, thread.id);
   if (!old) return { text: NotPublished };
   await deleteListing(env, thread.id);
@@ -447,9 +454,7 @@ function isCollectionKey(value: string): value is CollectionKey {
 
 // resolves a post link/id (or the current forum post when left blank) and confirms it's published in the store
 async function resolvePublishedPost(input: string, channelId: string | undefined, env: Env): Promise<Thread | string> {
-  const postId = input
-    ? input.match(/discord(?:app)?\.com\/channels\/\d+\/(\d+)/)?.[1] ?? (/^\d+$/.test(input) ? input : null)
-    : channelId ?? null;
+  const postId = postIdFrom(input, channelId);
   if (!postId) return "Give me the module's post: its link, or its id.";
   const thread = await bot<Thread>(env, `/channels/${postId}`).catch(() => null);
   if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return "That isn't a module post.";
@@ -569,7 +574,8 @@ async function modulePack({ thread, message, userId }: Target, env: Env, extraIn
   };
   await changeListing(env, thread.id, old, listing);
   const module = await refreshPost(env, thread);
-  return { text: `Published **${nameOf(module, thread)}**, a pack of ${items.length} modules.`, done: true, note: await giveRole(env, thread.owner_id) };
+  const name = nameOf(module, thread);
+  return { text: `Published **${name}**, a pack of ${items.length} modules.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
 }
 
 // reads one of a pack's archives (.zip or .mochypck) for its name, id, version and icon; null when it isn't a module

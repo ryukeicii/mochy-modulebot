@@ -23,7 +23,9 @@ or `/publishweb`.
 
 Every command points at a message: paste its link (copy it from the message's menu), or just its id when you run it inside
 the post. The post's author and mods can use them. When one works the bot posts what changed in the post for everyone; when
-something's wrong, only you see why.
+something's wrong, only you see why. A publish posts a card with the banner, icon, version and type, and a short "Changing it
+later" list (how to bring out a new version for that kind of module, `/description`, the picture commands, renaming the post,
+`/unpublish`); `/update` posts a smaller card with the old version next to the new one. Their pictures come from `ASSETS_URL`.
 
 | Command | What it does |
 |---|---|
@@ -35,6 +37,7 @@ something's wrong, only you see why.
 | `/preview` | The message's pictures (up to 8) become the store page's previews. |
 | `/banner` | The message's first picture becomes the store page's banner. |
 | `/icon` | The message's first picture becomes the store icon, in place of the zip's own. |
+| `/description` | Changes the words on the store page. Without `text` it opens a box with the current description to edit; with `text` it sets it straight away (`\n` for a new line). Empty, or `clear`, goes back to the module's own description. Takes an optional `post` link or id, like `/unpublish`. |
 | `/setchart` | `lvl` 1 to 5 and a published post (its link or id, or `clear`): puts that module at that spot in the store's "Top picks". Only members with a role in `CHART_ROLES`, the server's owner and its admins can use it. |
 | `/chart` | Mods, devs and admins only: `add` or `remove` a published post on Top picks, Must have, Hi-Res or Minigames (removing overrides a matching Discord flair); `review` every chart and top Popular download counts; `sync` immediately with Discord's current forum flairs. |
 | `/autoreply` | `add` a trigger, what the bot says back and a type: *exact* answers only a message that's just the trigger ("want"), *anywhere* answers it inside any message ("i want this"). Fill in `reply2` to `reply10` too and each answer picks one at random. Adding the same trigger again changes it. `remove` one (it suggests triggers as you type) or `list` them all. Triggers match whole words, any case; each one answers a channel at most once every 3 seconds, and bots never get an answer. Only members with a role in `CHART_ROLES` (the mods and devs), the server's owner and its admins can use it. |

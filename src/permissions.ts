@@ -29,6 +29,14 @@ export function isStaff(member: { permissions: string; roles?: string[] } | unde
   return (BigInt(member?.permissions ?? "0") & Administrator) !== 0n;
 }
 
+// mods can change anyone's module post: administrator, manage messages or manage threads
+const PostModBits = Administrator | (1n << 13n) | (1n << 34n);
+
+export function mayChangePost(member: { user: { id: string }; permissions: string } | undefined, ownerId: string | undefined): boolean {
+  if (!member) return false;
+  return member.user.id === ownerId || (BigInt(member.permissions ?? "0") & PostModBits) !== 0n;
+}
+
 export function canView(guild: GuildFacts, userId: string, memberRoles: string[], overwrites: Overwrite[]): boolean {
   if (userId === guild.ownerId) return true;
   const byId = new Map(guild.roles.map((role) => [role.id, BigInt(role.permissions)]));
