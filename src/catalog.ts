@@ -62,7 +62,7 @@ export const CommandList: CommandInfo[] = [
     name: "preview",
     group: "Changing a published module",
     description: "Set or add preview pictures on a module's store page",
-    help: "uses a message's pictures (up to 8) as screenshots; set addimage to true to append instead of replacing.",
+    help: "uses a message's pictures (up to 8) as screenshots; addimage adds them instead of replacing.",
     takesMessage: true,
     options: [
       { name: "message", type: 3, required: true, description: "The message's link, or its id when you're in the post" },
@@ -321,6 +321,7 @@ export const CommandList: CommandInfo[] = [
   },
   { name: "whatis", group: "Everything else", description: "What Mochy modules are, and how to make one", help: "links the module guide.", takesMessage: false },
   { name: "src", group: "Everything else", description: "Where this bot's code lives", help: "links this bot's code.", takesMessage: false },
+  { name: "web", group: "Everything else", description: "Where to get Mochy for PC (Linux, Windows, macOS) or Android", help: "links mochy.fun, for PC and Android.", takesMessage: false },
   { name: "disgrace", group: "Everything else", description: "Watch the robot have a very bad day", help: "the robot's bad day.", takesMessage: false, ownerOnly: true },
   { name: "purge", group: "Everything else", description: "Take back every /disgrace message (mods and devs)", help: "deletes every /disgrace line. Staff only.", takesMessage: false },
   { name: "help", group: "Everything else", description: "What every command does", help: "shows this list.", takesMessage: false },
@@ -351,7 +352,7 @@ export function commandPayloads() {
 
 // groups /help squeezes into one line, so the whole list still fits in one discord message
 const FoldedGroups: Record<string, string> = {
-  Moderation: "Mods only; junior mods ban only through /warn. A warning mutes for 30 minutes, the next bans for 3 days, the one after bans for good. Shortcuts: /b, /m, /w, /ub, /um, /uw.",
+  Moderation: "Mods only; junior mods ban only through /warn. Warnings go 30 min mute, 3 day ban, then for good. Shortcuts: /b, /m, /w, /ub, /um, /uw.",
 };
 
 // the commands under their groups, with how to point at a message and who may change a post

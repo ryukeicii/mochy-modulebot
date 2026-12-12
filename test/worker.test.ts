@@ -561,9 +561,10 @@ async function quick(name: string, onlyYou = false): Promise<string> {
   return body.data.content;
 }
 
-test("/whatis and /src answer everyone with their links", async () => {
+test("/whatis, /src and /web answer everyone with their links", async () => {
   assert.equal(await quick("whatis"), "here son https://realidkroo.github.io/Mochy-Music/wiki/#modules-types");
   assert.equal(await quick("src"), "https://github.com/ryukeicii/mochy-modulebot");
+  assert.equal(await quick("web"), "Here's Mochy for PC (Linux, Windows, macOS) and Android, all on our website: https://mochy.fun");
 });
 
 test("/help lists every command, only for whoever asked", async () => {

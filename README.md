@@ -47,6 +47,7 @@ something's wrong, only you see why.
 | `/lock`, `/unlock` | Only staff can talk in a text, announcement or forum channel (this one, or the one picked), until `/unlock` or an optional `duration` runs out. The old permissions come back exactly as they were. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
+| `/web` | Answers everyone with mochy.fun, where Mochy is for PC (Linux, Windows, macOS) and Android. |
 | `/help` | Lists every command and what it does, only for whoever asked. |
 
 The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES` or `MOD_ROLES` (the junior mods), the server's owner and its admins.

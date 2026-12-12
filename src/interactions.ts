@@ -31,6 +31,7 @@ const Suggestions: Record<string, (event: Interaction, env: Env) => Promise<Arra
 const Quick: Record<string, { text: string; onlyYou?: boolean }> = {
   whatis: { text: "here son https://realidkroo.github.io/Mochy-Music/wiki/#modules-types" },
   src: { text: "https://github.com/ryukeicii/mochy-modulebot" },
+  web: { text: "Here's Mochy for PC (Linux, Windows, macOS) and Android, all on our website: https://mochy.fun" },
   help: { text: helpText(), onlyYou: true },
 };
 
