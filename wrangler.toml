@@ -64,5 +64,7 @@ BAN_LOG_CHANNEL = "1581334919441940681"
 APP_REDIRECT = "mochy-modules://signed-in"
 # public custom domain attached to the ASSETS r2 bucket, so icon and picture loads skip the worker
 ASSETS_URL = "https://cdn.mochy.fun"
+# free zips stop being copied into r2 once the bucket holds this many GB (r2's free storage is 10), and the bot says so in the log channel once; "0" turns the copies off and the app downloads through the worker again
+ZIP_COPY_LIMIT_GB = "6"
 
 # secrets, never in this file: npx wrangler secret put BOT_TOKEN, npx wrangler secret put CLIENT_SECRET

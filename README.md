@@ -9,6 +9,18 @@ The app never holds a Discord token. It gets a random session id; the worker kee
 every 10 minutes whether they're still in the server and which roles they have, and passes zips through so Discord's file
 links (which run out after a day) are always fresh.
 
+Free modules' zips are also copied into the R2 bucket (a few each cron run, the most added first) under
+`zips/<post>/<random>/<file>`, and the list hands that `cdn.mochy.fun` address to the app as `zip`, so a download never
+touches the worker. Only the signed list gives the address out, and an `/update` or `/unpublish` deletes the old copy on the
+next run. Paid modules are never copied and stay behind the worker's lock. The app tells the worker about zips it fetched
+this way in an `X-Mochy-Added` header on its next visit to the list, so they still count for Popular. Older apps that ask
+`/modules/<post>/zip` get the R2 copy too, without the worker asking Discord.
+
+`ZIP_COPY_LIMIT_GB` (6 by default, R2's free storage is 10) caps the whole bucket, pictures included: once a copy would
+push it past that, copying stops and the bot posts "Zip storage is full" in the log channel once. Copies already there
+keep working, and new or updated zips go through the worker until there's room again. `"0"` turns the copies off: the
+list hands out no cdn links, `/zip` goes back to Discord, and the files already in the bucket can be deleted by hand.
+
 ## Posting a module
 
 One forum post per module, and **a post only shows in the store once its maker publishes it** with `/publish`, `/publishlink`
