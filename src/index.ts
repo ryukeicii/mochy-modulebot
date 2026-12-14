@@ -14,6 +14,7 @@ import { signedByOfficialBuild } from "./official.ts";
 import { canView } from "./permissions.ts";
 import { forget, fromTokens, load, newSessionId, save, type Session } from "./session.ts";
 import { assetsMigrated, getBlob, getText, migrateBlobsToR2, pruneExpired, putText } from "./store.ts";
+import { loadZipCopies, storedZip, syncZipCopies, zipCopiesOn, zipUrl, type ZipCopies } from "./zips.ts";
 
 export { Presence } from "./presence.ts";
 export { Talker } from "./disgrace.ts";
@@ -61,12 +62,15 @@ export default {
         const assetBase = env.ASSETS && env.ASSETS_URL && (await assetsMigrated(env))
           ? env.ASSETS_URL.replace(/\/+$/, "")
           : url.origin;
-        const [savedChart, savedCollections, counts] = await Promise.all([
+        countDirectDownloads(request.headers.get("X-Mochy-Added"), index, session, env, ctx);
+        const [savedChart, savedCollections, counts, copies] = await Promise.all([
           loadChart(env),
           loadCollections(env),
           loadDownloadCounts(env),
+          loadZipCopies(env),
         ]);
-        const modules = listFor(index, session, assetBase, counts);
+        const zipBase = zipCopiesOn(env) && env.ASSETS_URL ? env.ASSETS_URL.replace(/\/+$/, "") : null;
+        const modules = listFor(index, session, assetBase, counts, copies, zipBase);
         // only spots holding a module this person can see; the app keeps them in chart order
         const shown = new Set(modules.map((m) => m.id));
         const chart = savedChart.filter((id): id is string => !!id && shown.has(id));
@@ -97,6 +101,7 @@ export default {
     ctx.waitUntil(keepOnline(env));
     ctx.waitUntil(pruneExpired(env).catch((e) => console.log(`couldn't prune expired entries: ${(e as Error).message}`)));
     ctx.waitUntil(migrateBlobsToR2(env).catch((e) => console.log(`couldn't migrate blobs to r2: ${(e as Error).message}`)));
+    ctx.waitUntil(syncZipCopies(env).catch((e) => console.log(`couldn't copy zips to r2: ${(e as Error).message}`)));
     // temp bans and timed locks end here, so they can be up to 10 minutes late
     ctx.waitUntil(liftEndedBans(env).catch((e) => console.log(`couldn't lift ended bans: ${(e as Error).message}`)));
     ctx.waitUntil(liftEndedLocks(env).catch((e) => console.log(`couldn't lift ended locks: ${(e as Error).message}`)));
@@ -231,11 +236,13 @@ function lockedFor(module: FeedModule, index: FeedIndex, session: Session): bool
   return module.paid ? true : null;
 }
 
-function listFor(index: FeedIndex, session: Session, origin: string, counts: Map<string, number>) {
+function listFor(index: FeedIndex, session: Session, origin: string, counts: Map<string, number>, copies: ZipCopies, zipBase: string | null) {
   return index.modules.flatMap((m) => {
     const locked = lockedFor(m, index, session);
     if (locked === null) return [];
     const picture = (p: Picture) => `${origin}/pictures/${m.id}/${p.id}`;
+    // a free zip comes straight from r2 once it's copied; until then the app asks /modules/<post>/zip
+    const direct = (attachment: string | null | undefined) => (m.paid ? null : zipUrl(copies, zipBase, attachment));
     return [{
       id: m.id,
       name: m.name,
@@ -258,6 +265,7 @@ function listFor(index: FeedIndex, session: Session, origin: string, counts: Map
       previews: m.listing.previews.map(picture),
       postUrl: m.postUrl,
       size: m.zip?.size ?? packSize(m),
+      zip: direct(m.zip?.attachment),
       // a pack's modules, each added on its own; a zip comes from /modules/<post>/zip?item=<its id>
       pack: (m.listing.pack ?? []).map((item) => ({
         id: item.id,
@@ -268,6 +276,7 @@ function listFor(index: FeedIndex, session: Session, origin: string, counts: Map
         size: item.size,
         icon: item.icon ? picture(item.icon) : null,
         link: item.link,
+        zip: item.kind === "zip" ? direct(item.id) : null,
       })),
       // when it last changed, in milliseconds: the zip's message for a zip, the last publish for a link
       updated: m.zip ? snowflakeTime(m.zip.message) : (m.listing.updatedAt ?? m.listing.publishedAt),
@@ -287,7 +296,17 @@ function trackDownload(postId: string, index: FeedIndex, session: Session, env: 
   return json({ ok: true });
 }
 
-// the zip comes through here: discord's own file links run out after a day, so a fresh one is asked for every time
+// zips the app fetched straight from r2 ride along on its next visit to the list, so counting them costs no request of their own
+function countDirectDownloads(header: string | null, index: FeedIndex, session: Session, env: Env, ctx: Context): void {
+  if (!header) return;
+  const ids = new Set(header.split(",").map((id) => id.trim()).filter((id) => /^\d+$/.test(id)).slice(0, 20));
+  for (const postId of ids) {
+    const module = index.modules.find((m) => m.id === postId);
+    if (module && lockedFor(module, index, session) === false) recordDownload(env, ctx, postId, session.userId);
+  }
+}
+
+// older apps still fetch zips through here: from the r2 copy when there is one, or else from discord, whose file links run out after a day so a fresh one is asked for every time
 async function download(postId: string, index: FeedIndex, session: Session, env: Env, ctx: Context, item: string | null): Promise<Response> {
   const module = index.modules.find((m) => m.id === postId);
   if (!module) return json({ error: "not_found" }, 404);
@@ -300,6 +319,11 @@ async function download(postId: string, index: FeedIndex, session: Session, env:
   if (item && !packed) return json({ error: "not_found" }, 404);
   const zip = packed?.message ? { message: packed.message, attachment: packed.id } : module.zip;
   if (!zip) return json({ error: "not_a_zip" }, 404);
+  const stored = await storedZip(env, zip.attachment);
+  if (stored) {
+    recordDownload(env, ctx, postId, session.userId);
+    return zipResponse(stored.body, stored.type, stored.filename);
+  }
   const message = await bot<Message>(env, `/channels/${postId}/messages/${zip.message}`);
   const files = attachmentsOf(message);
   const attachment = files.find((a) => a.id === zip.attachment) ?? files.find(isZip);
@@ -307,11 +331,14 @@ async function download(postId: string, index: FeedIndex, session: Session, env:
   const file = await fetch(attachment.url);
   if (!file.ok || !file.body) return json({ error: "gone" }, 502);
   recordDownload(env, ctx, postId, session.userId);
-  const contentType = isMochyPack(attachment) ? "application/octet-stream" : "application/zip";
-  return new Response(file.body, {
+  return zipResponse(file.body, isMochyPack(attachment) ? "application/octet-stream" : "application/zip", attachment.filename);
+}
+
+function zipResponse(body: BodyInit, contentType: string, filename: string): Response {
+  return new Response(body, {
     headers: {
       "Content-Type": contentType,
-      "Content-Disposition": `attachment; filename="${attachment.filename.replace(/[^\w.-]/g, "_")}"`,
+      "Content-Disposition": `attachment; filename="${filename.replace(/[^\w.-]/g, "_")}"`,
       "Cache-Control": "no-store",
     },
   });

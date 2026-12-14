@@ -18,18 +18,21 @@ export interface D1 {
   batch(statements: D1Statement[]): Promise<unknown[]>;
 }
 
-// the little of cloudflare's r2 this uses for module icons and store pictures
+// the little of cloudflare's r2 this uses for module icons, store pictures and free zips
 export interface R2Object {
   httpMetadata?: { contentType?: string; cacheControl?: string };
+  // missing in the tests' pretend bucket, which only hands back bytes
+  body?: ReadableStream;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
 export interface R2Bucket {
   head?(key: string): Promise<unknown | null>;
   get(key: string): Promise<R2Object | null>;
+  list?(options?: { cursor?: string }): Promise<{ objects: Array<{ key: string; size: number }>; truncated: boolean; cursor?: string }>;
   put(
     key: string,
-    value: ArrayBuffer | ArrayBufferView | Uint8Array | string,
+    value: ReadableStream | ArrayBuffer | ArrayBufferView | Uint8Array | string,
     options?: { httpMetadata?: { contentType?: string; cacheControl?: string } },
   ): Promise<unknown>;
   delete(key: string): Promise<void>;
@@ -47,6 +50,8 @@ export interface Env {
   ASSETS?: R2Bucket;
   // public address of the r2 bucket (for example "https://cdn.mochy.fun")
   ASSETS_URL?: string;
+  // how many GB the bucket may hold before free zips stop being copied into it; "0" turns the copies off
+  ZIP_COPY_LIMIT_GB?: string;
   PRESENCE: Objects;
   // the durable object that says /disgrace line by line and clears it with /purge
   TALKER: Objects;

@@ -13,6 +13,8 @@ import { flushDownloads, resetDownloadsForTest } from "../src/downloads.ts";
 import { liftEndedLocks } from "../src/lock.ts";
 import { liftEndedBans } from "../src/moderation.ts";
 import { subcategoryOf } from "../src/posts.ts";
+import { loadIndex } from "../src/feed.ts";
+import { resetZipCopiesForTest, syncZipCopies } from "../src/zips.ts";
 import { buildMochyPack, SamplePng } from "./pack-fixture.ts";
 
 const zipBytes = readFileSync(new URL("./fixtures/look.zip", import.meta.url));
@@ -762,6 +764,7 @@ function memoryR2(): { bucket: R2Bucket; objects: Map<string, { bytes: Uint8Arra
   const objects = new Map<string, { bytes: Uint8Array; httpMetadata?: { contentType?: string; cacheControl?: string } }>();
   const bucket: R2Bucket = {
     head: async (key) => (objects.has(key) ? { key } : null),
+    list: async () => ({ objects: [...objects].map(([key, entry]) => ({ key, size: entry.bytes.length })), truncated: false }),
     get: async (key) => {
       const entry = objects.get(key);
       if (!entry) return null;
@@ -830,6 +833,98 @@ test("r2 stores icons and pictures, migrates legacy d1 blobs, and switches /modu
   // worker fallback routes (/pictures/... and /icons/...) still serve from r2 for older clients
   const fallback = await call("/pictures/1001/pic1", undefined, "GET", false, r2Env);
   assert.equal(fallback.status, 200);
+});
+
+test("free zips are copied to r2 and listed with their cdn address, paid ones stay behind the worker, and direct downloads are counted", async () => {
+  resetZipCopiesForTest();
+  const { bucket, objects } = memoryR2();
+  const r2Env: Env = { ...env, ASSETS: bucket, ASSETS_URL: "https://cdn.mochy.fun/" };
+  const index = (await loadIndex(r2Env))!;
+
+  // a few per run until every free zip has a copy
+  for (let i = 0; i < 20 && (await syncZipCopies(r2Env, 2)) > 0; i++);
+  const copies = (await getJson<Record<string, { key: string | null }>>(r2Env, "zip_copies")) ?? {};
+  const glass = index.modules.find((m) => m.id === "1001")!;
+  const key = copies[glass.zip!.attachment]?.key ?? "";
+  assert.match(key, /^zips\/1001\/[0-9a-f]{32}\/[\w.-]+$/);
+  assert.equal(objects.get(key)?.bytes.length, zipBytes.length);
+  assert.equal(objects.get(key)?.httpMetadata?.cacheControl, "public, max-age=31536000, immutable");
+  const paid = index.modules.find((m) => m.id === "2001")!;
+  assert.equal(copies[paid.zip!.attachment], undefined, "a paid zip never goes in the public bucket");
+
+  // the list hands out the copy for free modules only
+  const member = await signIn("member");
+  const listed = (await (await call("/modules", member, "GET", true, r2Env)).json()) as { modules: Array<{ id: string; zip: string | null }> };
+  assert.equal(listed.modules.find((m) => m.id === "1001")?.zip, `https://cdn.mochy.fun/${key}`);
+  assert.equal(listed.modules.find((m) => m.id === "2001")?.zip, null);
+
+  // a download the app got from r2 is counted on its next visit to the list, but never one it can't open
+  resetDownloadsForTest();
+  const countOf = async (post: string) =>
+    (await r2Env.DB.prepare("SELECT count FROM module_downloads WHERE post_id = ?").bind(post).first<{ count: number }>())?.count ?? 0;
+  const [glassBefore, paidBefore] = [await countOf("1001"), await countOf("2001")];
+  const { time, signature } = await sign("GET", "/modules", member);
+  const visit = await worker.fetch(
+    new Request("https://feed.test/modules", {
+      headers: { Authorization: `Bearer ${member}`, "X-Mochy-Time": time, "X-Mochy-Sign": signature, "X-Mochy-Added": "1001, 2001,nope,1001" },
+    }),
+    r2Env,
+    ctx,
+  );
+  assert.equal(visit.status, 200);
+  await Promise.all(pending);
+  await flushDownloads(r2Env);
+  assert.equal(await countOf("1001"), glassBefore + 1);
+  assert.equal(await countOf("2001"), paidBefore);
+
+  // older apps asking the worker get the copy, and the worker doesn't ask discord for it
+  const before = botCalls;
+  const old = await call("/modules/1001/zip", member, "GET", true, r2Env);
+  assert.equal(old.status, 200);
+  assert.equal((await old.arrayBuffer()).byteLength, zipBytes.length);
+  assert.equal(botCalls, before);
+
+  // unpublishing retires the copy on the next run
+  await putJson(r2Env, "index", { ...index, modules: index.modules.filter((m) => m.id !== "1001") });
+  await syncZipCopies(r2Env);
+  assert.equal(objects.has(key), false);
+  assert.equal((await getJson<Record<string, unknown>>(r2Env, "zip_copies"))?.[glass.zip!.attachment], undefined);
+  await putJson(r2Env, "index", index);
+
+  // a limit of 0 turns the copies off: no cdn links, and nothing is copied
+  const off: Env = { ...r2Env, ZIP_COPY_LIMIT_GB: "0" };
+  const offList = (await (await call("/modules", member, "GET", true, off)).json()) as { modules: Array<{ zip: string | null }> };
+  assert.ok(offList.modules.every((m) => m.zip === null));
+  assert.equal(await syncZipCopies(off), 0);
+
+  // past the limit nothing more is copied and the staff hear it once; with room again it carries on
+  const logged: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (init?.method === "POST" && url.pathname.endsWith("/channels/banlog/messages")) {
+      logged.push(JSON.parse(String(init.body)).embeds[0].title);
+      return new Response(JSON.stringify({ id: "l" }), { headers: { "Content-Type": "application/json" } });
+    }
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const full: Env = { ...r2Env, ZIP_COPY_LIMIT_GB: "0.000001", BAN_LOG_CHANNEL: "banlog" };
+    await putJson(full, "zip_copies", {});
+    resetZipCopiesForTest();
+    await syncZipCopies(full);
+    await syncZipCopies(full);
+    assert.deepEqual(logged, ["📦 Zip storage is full"]);
+    assert.deepEqual(await getJson(full, "zip_copies"), {});
+    assert.ok(await getText(full, "zip_storage_full"));
+    await syncZipCopies({ ...full, ZIP_COPY_LIMIT_GB: "6" });
+    const resumed = (await getJson<Record<string, { key: string | null }>>(full, "zip_copies")) ?? {};
+    assert.ok(Object.values(resumed).some((copy) => copy.key));
+    assert.equal(await getText(full, "zip_storage_full"), null);
+  } finally {
+    globalThis.fetch = original;
+  }
+  resetZipCopiesForTest();
 });
 
 test(".mochypck publishes, updates via range fetch, serves octet-stream, and works with split-message prompt buttons", async () => {
