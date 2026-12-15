@@ -6,8 +6,8 @@ import { forumsOf, type Env } from "./env.ts";
 import { isMochyPack, isZip, MaxZipBytes } from "./feed.ts";
 import { isImage, loadListing } from "./listing.ts";
 
-// guilds (THREAD_CREATE), guild messages (MESSAGE_CREATE / MESSAGE_UPDATE) and message content (attachments/links)
-export const GatewayIntents = (1 << 0) | (1 << 9) | (1 << 15);
+// guilds (THREAD_CREATE), guild messages (MESSAGE_CREATE / MESSAGE_UPDATE), message content (attachments/links) and the server's own automod blocks, which count as strikes
+export const GatewayIntents = (1 << 0) | (1 << 9) | (1 << 15) | (1 << 21);
 
 const ModBits = (1n << 3n) | (1n << 13n) | (1n << 34n);
 

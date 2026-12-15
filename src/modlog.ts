@@ -37,6 +37,7 @@ export const Looks = {
   lock: { title: "🔒 Channel locked", color: 0x5865f2 },
   unlock: { title: "🔓 Channel unlocked", color: 0x5865f2 },
   lockEnded: { title: "🔓 Lock ran out", color: 0x5865f2 },
+  autoMute: { title: "🤖 Muted by AutoMod", color: 0xf0b232 },
 };
 
 // one card per action, with the member's picture when they have one; the log's copy just gets more fields

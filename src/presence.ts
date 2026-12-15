@@ -1,8 +1,10 @@
-// keeps the bot online in discord, answers auto replies, and watches module forums for new posts and zip uploads so it can offer one-click publish/update buttons
+// keeps the bot online in discord, answers auto replies and prefix commands, mutes whoever automod blocks, and watches module forums for new posts and zip uploads so it can offer one-click publish/update buttons
 
 import { AutoReplier } from "./autoreply.ts";
 import { bot, DiscordError, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
+import { Guard, type AutoModEvent, type GuildMessage } from "./guard.ts";
+import { PrefixRunner } from "./prefix.ts";
 import { GatewayIntents, looksPromptable, promptForMessage } from "./prompt.ts";
 
 const Gateway = "https://gateway.discord.gg";
@@ -64,6 +66,8 @@ export class Presence {
   private prompted = new Set<string>();
   private starterTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private replier: AutoReplier;
+  private guard: Guard;
+  private prefixes: PrefixRunner;
   private state: ObjectState;
   private env: Env;
 
@@ -71,11 +75,15 @@ export class Presence {
     this.state = state;
     this.env = env;
     this.replier = new AutoReplier(env);
+    this.guard = new Guard(env);
+    this.prefixes = new PrefixRunner(env);
   }
 
-  // the cron pokes this every 10 minutes, so the bot comes back even if the alarm ever stopped; /autoreply pokes it after a change
+  // the cron pokes this every 10 minutes, so the bot comes back even if the alarm ever stopped; /autoreply and /prefix poke it after a change
   async fetch(request?: Request): Promise<Response> {
-    if (request && new URL(request.url).pathname === "/autoreplies") this.replier.forget();
+    const path = request ? new URL(request.url).pathname : "";
+    if (path === "/autoreplies") this.replier.forget();
+    if (path === "/prefix") this.prefixes.forget();
     if (!this.socket) await this.connect();
     return new Response(JSON.stringify({ connected: !!this.socket }), { headers: { "Content-Type": "application/json" } });
   }
@@ -193,24 +201,31 @@ export class Presence {
           }
         }
         if (payload.t === "MESSAGE_CREATE" && payload.d) {
-          await this.onMessage(payload.d as Message & { channel_id: string; guild_id?: string; author: Message["author"] & { bot?: boolean } });
+          await this.onMessage(payload.d as GuildMessage);
+        }
+        if (payload.t === "AUTO_MODERATION_ACTION_EXECUTION" && payload.d) {
+          await this.guard.onAutoMod(payload.d as AutoModEvent).catch((e) => console.log(`couldn't mute after an automod block: ${(e as Error).message}`));
         }
         if (payload.t === "MESSAGE_UPDATE" && payload.d) {
-          await this.onMessageUpdate(payload.d as Partial<Message> & { id?: string; channel_id?: string; guild_id?: string; author?: Message["author"] & { bot?: boolean } });
+          await this.onMessageUpdate(payload.d as Partial<GuildMessage>);
         }
         break;
     }
   }
 
-  private async onMessage(message: Message & { channel_id: string; guild_id?: string; author: Message["author"] & { bot?: boolean } }): Promise<void> {
+  private async onMessage(message: GuildMessage): Promise<void> {
     if (message.guild_id !== this.env.GUILD_ID) return;
     if (message.id === message.channel_id) this.cancelStarterCheck(message.channel_id);
+    const ran = await this.prefixes.run(message).catch((e) => {
+      console.log(`couldn't run a prefix command: ${(e as Error).message}`);
+      return false;
+    });
     // never bots, the bot's own replies included, or two bots could answer each other forever
-    if (!message.author.bot) await this.replier.answer(message).catch((e) => console.log(`couldn't send auto reply: ${(e as Error).message}`));
+    if (!message.author.bot && !ran) await this.replier.answer(message).catch((e) => console.log(`couldn't send auto reply: ${(e as Error).message}`));
     await this.checkForPrompt(message);
   }
 
-  private async onMessageUpdate(message: Partial<Message> & { id?: string; channel_id?: string; guild_id?: string; author?: Message["author"] & { bot?: boolean } }): Promise<void> {
+  private async onMessageUpdate(message: Partial<GuildMessage>): Promise<void> {
     if (message.guild_id !== this.env.GUILD_ID) return;
     if (!message.id || !message.channel_id || !message.author || message.author.bot) return;
     const normalized: Message & { channel_id: string; author: Message["author"] & { bot?: boolean } } = {
