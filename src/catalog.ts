@@ -333,6 +333,26 @@ export const CommandList: CommandInfo[] = [
   { name: "whatis", group: "Everything else", description: "What Mochy modules are, and how to make one", help: "links the module guide.", takesMessage: false },
   { name: "src", group: "Everything else", description: "Where this bot's code lives", help: "links this bot's code.", takesMessage: false },
   { name: "web", group: "Everything else", description: "Where to get Mochy for PC (Linux, Windows, macOS) or Android", help: "links mochy.fun, for PC and Android.", takesMessage: false },
+  {
+    name: "prefix",
+    group: "Everything else",
+    description: "Let commands run from a prefix too, like m!mute, or turn that off (mods and devs)",
+    help: "turns m!commands on or off. Staff only.",
+    takesMessage: false,
+    options: [
+      {
+        name: "state",
+        type: 3,
+        required: false,
+        description: "Turn prefix commands on or off",
+        choices: [
+          { name: "Enable", value: "enable" },
+          { name: "Disable", value: "disable" },
+        ],
+      },
+      { name: "set_to", type: 3, required: false, max_length: 5, description: "Optional: the prefix, like m! or ? (no spaces)" },
+    ],
+  },
   { name: "disgrace", group: "Everything else", description: "Watch the robot have a very bad day", help: "the robot's bad day.", takesMessage: false, ownerOnly: true },
   { name: "purge", group: "Everything else", description: "Take back every /disgrace message (mods and devs)", help: "deletes every /disgrace line. Staff only.", takesMessage: false },
   { name: "help", group: "Everything else", description: "What every command does", help: "shows this list.", takesMessage: false },
@@ -377,8 +397,8 @@ export function helpText(): string {
   });
   return [
     "**Hep me Mochy**",
-    "Every module command takes a message: paste its link (from the message's menu), or just its id when you're inside the post.",
+    "Module commands take a message: its link, or its id inside the post.",
     ...sections,
-    "Only the post's author and mods can change a post, and the module's name in the store is the post's title.",
+    "Only the post's author and mods can change a post; its title is the module's name in the store.",
   ].join("\n\n");
 }

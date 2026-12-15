@@ -126,7 +126,7 @@ export async function autoReplyChoices(event: Interaction, env: Env): Promise<Ar
     .map((r) => ({ name: r.trigger, value: r.trigger }));
 }
 
-function focusedOf(options: InteractionOption[]): string | null {
+export function focusedOf(options: InteractionOption[]): string | null {
   for (const o of options) {
     if (o.focused) return String(o.value ?? "");
     const inner = focusedOf(o.options ?? []);

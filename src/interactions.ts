@@ -31,7 +31,7 @@ const Suggestions: Record<string, (event: Interaction, env: Env) => Promise<Arra
 };
 
 // commands that answer with the same words every time, straight away; /help only to whoever asked, so it doesn't fill a channel
-const Quick: Record<string, { text: string; onlyYou?: boolean }> = {
+export const QuickAnswers: Record<string, { text: string; onlyYou?: boolean }> = {
   whatis: { text: "here son https://realidkroo.github.io/Mochy-Music/wiki/#modules-types" },
   src: { text: "https://github.com/ryukeicii/mochy-modulebot" },
   web: { text: "Here's Mochy for PC (Linux, Windows, macOS) and Android, all on our website: https://mochy.fun" },
@@ -47,7 +47,7 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   if (event.data?.name) event.data.name = commandNamed(event.data.name);
   const suggest = event.type === Autocomplete ? Suggestions[event.data?.name ?? ""] : undefined;
   if (suggest) return reply({ type: Choices, data: { choices: await suggest(event, env).catch(() => []) } });
-  const quick = event.type === Command ? Quick[event.data?.name ?? ""] : undefined;
+  const quick = event.type === Command ? QuickAnswers[event.data?.name ?? ""] : undefined;
   if (quick) return reply({ type: Answer, data: { content: quick.text, allowed_mentions: { parse: [] }, ...(quick.onlyYou ? { flags: OnlyYou } : {}) } });
   // the bot says every line itself in the channel; the command's own answer is private and cleared
   if (event.type === Command && event.data?.name === "disgrace") {

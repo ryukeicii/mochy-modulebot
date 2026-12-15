@@ -4,7 +4,7 @@ export const Forever = "forever";
 export type Span = number | typeof Forever;
 
 export const Minute = 60_000;
-const Hour = 60 * Minute;
+export const Hour = 60 * Minute;
 export const Day = 24 * Hour;
 const Week = 7 * Day;
 const Year = 365 * Day;

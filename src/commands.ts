@@ -22,6 +22,7 @@ import { putBlob } from "./store.ts";
 import { isStaff, mayChangePost } from "./permissions.ts";
 import { downloadModuleZip } from "./zip.ts";
 import { autoReplyCommand } from "./autoreply.ts";
+import { prefixCommand } from "./prefix.ts";
 import { lockCommand, unlockCommand } from "./lock.ts";
 import { banCommand, muteCommand, warnCommand, warningsCommand } from "./moderation.ts";
 import { revokeBanCommand, revokeMuteCommand, revokeWarnCommand } from "./revoke.ts";
@@ -105,6 +106,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   revokewarn: revokeWarnCommand,
   lock: lockCommand,
   unlock: unlockCommand,
+  prefix: prefixCommand,
 };
 
 function option(event: Interaction, name: string): string {
