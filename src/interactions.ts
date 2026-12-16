@@ -5,8 +5,9 @@ import { commandNamed, helpText } from "./catalog.ts";
 import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { descriptionBox, descriptionFromBox, isDescriptionBox, wantsBox } from "./description.ts";
-import { deleteReply, editReply, followUp } from "./discord.ts";
+import { botWrite, deleteReply, editReply, followUp } from "./discord.ts";
 import type { Context, Env } from "./env.ts";
+import { handleWarnComponent, type WarnComponentResult } from "./moderation.ts";
 import { handlePromptComponent } from "./prompt.ts";
 import { revokeBanChoices, revokeWarnChoices } from "./revoke.ts";
 
@@ -18,6 +19,7 @@ const BoxSent = 5;
 const Pong = 1;
 const Answer = 4;
 const ThinkingAnswer = 5;
+const DeferUpdate = 6;
 const Choices = 8;
 const OpenBox = 9;
 // only the person who ran the command sees this answer, so mistakes don't fill a post with bot chatter
@@ -77,6 +79,10 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
     ctx.waitUntil(answer(event, env, handlePromptComponent));
     return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
   }
+  if (event.type === Component && event.data?.custom_id?.startsWith("warn:")) {
+    ctx.waitUntil(answerWarnComponent(event, env));
+    return reply({ type: DeferUpdate });
+  }
   return reply({ type: Answer, data: { content: "I don't know that command.", flags: OnlyYou } });
 }
 
@@ -93,7 +99,10 @@ async function answer(event: Interaction, env: Env, run: (event: Interaction, en
   const { application_id: app, token } = event;
   try {
     // the first follow-up after a "thinking..." would take its place and stay private, so the private one is answered first
-    await editReply(app, token, outcome.note ?? outcome.text);
+    const privateMessage = outcome.components
+      ? { content: outcome.note ?? outcome.text, components: outcome.components }
+      : (outcome.note ?? outcome.text);
+    await editReply(app, token, privateMessage);
     if (outcome.silent) {
       await deleteReply(app, token);
       return;
@@ -102,6 +111,51 @@ async function answer(event: Interaction, env: Env, run: (event: Interaction, en
     await followUp(app, token, outcome.embed ? { embeds: [outcome.embed] } : outcome.text);
     // with a note to keep, the private answer stays; otherwise it's cleared so only the public one is left
     if (!outcome.note) await deleteReply(app, token);
+  } catch (e) {
+    console.log(`couldn't answer ${label}: ${(e as Error).message}`);
+  }
+}
+
+// handles the buttons on a /warn or prefix warn confirmation: updates ephemeral prompts, removes channel prompts, and posts the public warn card
+async function answerWarnComponent(event: Interaction, env: Env): Promise<void> {
+  const { application_id: app, token } = event;
+  const label = event.data?.custom_id ?? "warn";
+  const isEphemeral = ((event.message?.flags ?? 0) & OnlyYou) !== 0;
+  let result: WarnComponentResult;
+  try {
+    result = await handleWarnComponent(event, env);
+  } catch (e) {
+    console.log(`${label} failed: ${(e as Error).stack ?? e}`);
+    result = { kind: "ephemeral", text: "Something went wrong. Try again in a minute." };
+  }
+  try {
+    if (result.kind === "ephemeral") {
+      if (result.expired && isEphemeral) {
+        await editReply(app, token, { content: result.text, components: [] });
+        return;
+      }
+      if (result.expired && result.staff && event.channel_id && event.message?.id) {
+        await botWrite(env, "DELETE", `/channels/${event.channel_id}/messages/${event.message.id}`).catch(() => {});
+      }
+      await followUp(app, token, { content: result.text, flags: OnlyYou });
+      return;
+    }
+    if (result.via === "prefix") {
+      if (result.done) {
+        await followUp(app, token, result.embed ? { embeds: [result.embed] } : result.text);
+        if (result.note) await followUp(app, token, { content: result.note, flags: OnlyYou });
+      } else if (result.text) {
+        await followUp(app, token, { content: result.text, flags: OnlyYou });
+      }
+      if (event.channel_id && event.message?.id) {
+        await botWrite(env, "DELETE", `/channels/${event.channel_id}/messages/${event.message.id}`).catch(() => {});
+      }
+      return;
+    }
+    await editReply(app, token, { content: result.note ?? result.text, components: [] });
+    if (result.done) {
+      await followUp(app, token, result.embed ? { embeds: [result.embed] } : result.text);
+    }
   } catch (e) {
     console.log(`couldn't answer ${label}: ${(e as Error).message}`);
   }

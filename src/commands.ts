@@ -41,7 +41,7 @@ export interface Interaction {
   application_id: string;
   token: string;
   channel_id?: string;
-  message?: { id: string };
+  message?: { id: string; flags?: number };
   data?: { name?: string; custom_id?: string; options?: InteractionOption[]; resolved?: Resolved; components?: BoxRow[] };
   member?: { user: { id: string; username?: string; global_name?: string | null }; nick?: string | null; permissions: string; roles?: string[] };
 }
@@ -71,6 +71,8 @@ export interface Outcome {
   text: string;
   // a done command's public message as a card instead of plain words
   embed?: unknown;
+  // action rows (buttons) attached to a prompt/confirmation answer
+  components?: unknown[];
   done?: boolean;
   note?: string;
 }

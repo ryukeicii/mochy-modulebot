@@ -55,8 +55,8 @@ export async function tokens(env: Env, grant: Record<string, string>): Promise<T
   return json<Tokens>(await call("/oauth2/token", "", { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" } }));
 }
 
-// a message the bot sends: plain words, or embeds like the mod commands' cards
-export type MessageBody = { content?: string; embeds?: unknown[] };
+// a message the bot sends: plain words, embeds like the mod commands' cards, buttons or flags
+export type MessageBody = { content?: string; embeds?: unknown[]; components?: unknown[]; flags?: number };
 
 // a slash command's own answers; the interaction's token is the key, so the bot needs no right to post in the channel
 async function webhook(method: string, path: string, message?: string | MessageBody): Promise<void> {
@@ -67,8 +67,8 @@ async function webhook(method: string, path: string, message?: string | MessageB
 }
 
 // swaps the "thinking..." for the real answer, seen by whoever the first answer was for
-export const editReply = (applicationId: string, token: string, content: string) =>
-  webhook("PATCH", `/webhooks/${applicationId}/${token}/messages/@original`, content);
+export const editReply = (applicationId: string, token: string, message: string | MessageBody) =>
+  webhook("PATCH", `/webhooks/${applicationId}/${token}/messages/@original`, message);
 
 // a new message everyone in the channel sees
 export const followUp = (applicationId: string, token: string, message: string | MessageBody) =>

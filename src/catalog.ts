@@ -282,7 +282,7 @@ export const CommandList: CommandInfo[] = [
     name: "warn",
     aliases: ["w"],
     group: "Moderation",
-    description: "Warn a naughty peep: 1st mutes 30 min, 2nd bans 3 days, 3rd bans for good",
+    description: "Warn a naughty peep: 30m mute, 3d mute, 2w ban, 3h mute, then perma ban",
     help: "warns someone and DMs them; each warning steps up.",
     takesMessage: false,
     options: [
@@ -383,7 +383,7 @@ export function commandPayloads() {
 
 // groups /help squeezes into one line, so the whole list still fits in one discord message
 const FoldedGroups: Record<string, string> = {
-  Moderation: "Mods only; junior mods ban only through /warn. Warnings go 30 min mute, 3 day ban, then for good. Shortcuts: /b, /m, /w, /ub, /um, /uw.",
+  Moderation: "Mods only; junior mods ban only through /warn. Warnings go 30m mute, 3d mute, 2w ban, 3h mute, then perma ban. Shortcuts: /b, /m, /w, /ub, /um, /uw.",
 };
 
 // the commands under their groups, with how to point at a message and who may change a post

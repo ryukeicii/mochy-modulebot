@@ -1120,6 +1120,8 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
   const logs: string[] = [];
   const notices: string[] = [];
   const publicCards: Array<{ title: string; color: number; fields?: unknown[]; thumbnail?: { url: string } }> = [];
+  let lastButtons: Array<{ label: string; style: number; custom_id: string }> = [];
+  let lastPatchComponents: unknown[] | undefined;
   // a card flattened to its title, words and fields, which is all the log and the channel notices are
   const flat = (card: { title: string; description: string; fields?: Array<{ name: string; value: string }> }) =>
     [card.title, card.description, ...(card.fields ?? []).map((f) => `${f.name}: ${f.value}`)].join(" | ");
@@ -1189,6 +1191,10 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     if (permission && method === "PUT") return (overwrites.set(permission[1], { type: body.type, allow: body.allow, deny: body.deny }), none());
     if (permission && method === "DELETE") return (overwrites.delete(permission[1]), none());
     if (method === "POST" && path === "/channels/general/messages") return (notices.push(flat(body.embeds[0])), ok({ id: "n" }));
+    if (method === "PATCH" && path.startsWith("/webhooks/")) {
+      lastPatchComponents = body?.components;
+      if (body?.components?.length) lastButtons = body.components[0]?.components ?? [];
+    }
     if (method === "POST" && path.startsWith("/webhooks/") && body?.embeds) publicCards.push(body.embeds[0]);
     return original(input, init);
   }) as typeof fetch;
@@ -1249,7 +1255,7 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.equal(await run("ban", { user: "vip", duration: "1d", reason: "x" }, { user: { id: "admin", username: "admin" }, permissions: String(1n << 3n), roles: [] }), said("🔨 Banned", "**vip** was banned by moderator **admin** because x"), "admins outrank everyone but other admins");
 
     // junior mods only ban through /warn
-    assert.equal(await run("ban", { user: "naughty", duration: "1d", reason: "x" }, juniorMod), "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.");
+    assert.equal(await run("ban", { user: "naughty", duration: "1d", reason: "x" }, juniorMod), "Junior mods can't ban by hand. Use /warn, the third warning bans for 2 weeks.");
     assert.equal(await run("revokeban", { user: "naughty" }, juniorMod), "Junior mods can't revoke bans. Ask a mod.");
     assert.deepEqual(await suggest("revokeban", [{ name: "user", value: "", focused: true }], juniorMod), []);
 
@@ -1263,35 +1269,121 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     assert.equal(await run("ban", { user: "gone", duration: "forever", reason: "alt" }), said("🔨 Banned", "**gone** was banned by moderator **Moddy** because alt", "They're not in the server, so I couldn't DM them."));
     assert.equal(await run("ban", { user: "gone", duration: "1d", reason: "alt" }), "**gone** is already banned for good.");
 
-    // warnings step up: a half hour mute, a 3 day ban, then a ban for good
+    // helper to click a warn confirmation button on the ephemeral slash prompt
+    const confirmWarn = async (choice: "punish" | "only" | "cancel", member: unknown = mod, message: { id: string; flags?: number } = { id: "confirm-msg", flags: 1 << 6 }) => {
+      const button = lastButtons.find((b) => b.custom_id.startsWith(`warn:${choice}:`));
+      assert.ok(button, `expected warn:${choice} button`);
+      return slash({ type: 3, channel_id: "general", message, data: { custom_id: button.custom_id }, member });
+    };
+    const warnCard = (title: string, text: string, note?: string) => `${note ?? text} | public: [${title}] ${text}`;
+
+    // warnings ask for confirmation first and step up: 30m mute, 3d mute, 2w ban, 3h mute, then perma ban
     assert.equal(await run("warnings", { user: "brat" }), "**brat** has no warnings.");
     const noticesBefore = notices.length;
-    assert.equal(await run("warn", { user: "brat", reason: "spam 1" }, juniorMod), said("⚠️ Warned", "**brat** was warned by moderator **junior** because spam 1. That's their first warning, so they're muted for 30 minutes."), "junior mods get /warn");
+    assert.equal(
+      await run("warn", { user: "brat", reason: "spam 1" }, juniorMod),
+      "Warning **brat** (first warning) for: spam 1\nDo you also want to mute them for 30 minutes according to the warn cycle?",
+      "junior mods get /warn confirmation",
+    );
+    assert.deepEqual(lastButtons.map((b) => [b.label, b.style]), [["Warn & mute (30m)", 1], ["Warn only", 2], ["Cancel", 2]]);
+    assert.equal(timeouts.get("brat"), undefined, "not muted before confirming");
+    assert.equal(await getJson(env, "warns:brat"), null, "warning not stored before confirming");
+
+    // another mod can't confirm someone else's prompt, and it stays clickable for the original mod
+    const wrongMod = await confirmWarn("punish", mod);
+    assert.equal(wrongMod.type, 6);
+    assert.equal(wrongMod.answer, "public: Only **junior** can confirm this warning.");
+    assert.equal(await getJson(env, "warns:brat"), null);
+
+    const w1 = await confirmWarn("punish", juniorMod);
+    assert.equal(w1.type, 6);
+    assert.deepEqual(lastPatchComponents, [], "buttons cleared after confirming");
+    assert.equal(w1.answer, warnCard("⚠️ Warned", "**brat** was warned by moderator **junior** because spam 1. That's their first warning, so they're muted for 30 minutes."));
     assert.equal(notices.length, noticesBefore, "only the public answer, no second message");
     assert.equal(dms.at(-1), "dm-brat: You have been warned for the first time! By junior, with reason: spam 1. You will be muted for 30 minutes.");
     assert.ok(Math.abs(Date.parse(timeouts.get("brat")!) - (Date.now() + 30 * 60_000)) < 5000);
-    assert.equal(await run("warn", { user: "brat", reason: "spam 2" }), said("🔨 Banned", "**brat** was banned by moderator **Moddy** because spam 2. That's their second warning, so they're banned for 3 days."));
-    assert.equal(dms.at(-1), "dm-brat: You have been warned for the second time! By Moddy, with reason: spam 2. You will be banned for 3 days.");
-    assert.ok(await getJson(env, "tempban:brat"));
-    assert.equal(await run("warn", { user: "brat", reason: "spam 3" }), said("🔨 Banned", "**brat** was banned by moderator **Moddy** because spam 3. That's their third warning, so they're banned forever."));
-    assert.equal(dms.at(-1), "dm-brat: You have been warned for the third time! By Moddy, with reason: spam 3. You will be banned forever.");
+    // clicking the same button a second time fails cleanly as expired
+    assert.equal((await confirmWarn("punish", juniorMod)).answer, "That warning confirmation expired or was already used.");
+
+    // warn 2: mute for 3 days (not ban!)
+    assert.equal(
+      await run("warn", { user: "brat", reason: "spam 2" }),
+      "Warning **brat** (second warning) for: spam 2\nDo you also want to mute them for 3 days according to the warn cycle?",
+    );
+    assert.deepEqual(lastButtons.map((b) => [b.label, b.style]), [["Warn & mute (3d)", 1], ["Warn only", 2], ["Cancel", 2]]);
+    assert.equal((await confirmWarn("punish")).answer, warnCard("⚠️ Warned", "**brat** was warned by moderator **Moddy** because spam 2. That's their second warning, so they're muted for 3 days."));
+    assert.equal(dms.at(-1), "dm-brat: You have been warned for the second time! By Moddy, with reason: spam 2. You will be muted for 3 days.");
+    assert.ok(Math.abs(Date.parse(timeouts.get("brat")!) - (Date.now() + 3 * 86_400_000)) < 5000);
+    assert.equal(banned.has("brat"), false);
+
+    // warn 3: ban for 2 weeks
+    assert.equal(
+      await run("warn", { user: "brat", reason: "spam 3" }),
+      "Warning **brat** (third warning) for: spam 3\nDo you also want to ban them for 2 weeks according to the warn cycle?",
+    );
+    assert.deepEqual(lastButtons.map((b) => [b.label, b.style]), [["Warn & ban (2w)", 4], ["Warn only", 2], ["Cancel", 2]]);
+    assert.equal((await confirmWarn("punish")).answer, warnCard("🔨 Banned", "**brat** was banned by moderator **Moddy** because spam 3. That's their third warning, so they're banned for 2 weeks."));
+    assert.equal(dms.at(-1), "dm-brat: You have been warned for the third time! By Moddy, with reason: spam 3. You will be banned for 2 weeks.");
+    const bratTempBan = await getJson<{ until: number; span: number }>(env, "tempban:brat");
+    assert.ok(bratTempBan && Math.abs(bratTempBan.until - (Date.now() + 14 * 86_400_000)) < 5000);
+
+    // warn 4: mute for 3 hours
+    timeouts.delete("brat");
+    assert.equal(
+      await run("warn", { user: "brat", reason: "spam 4" }),
+      "Warning **brat** (4th warning) for: spam 4\nDo you also want to mute them for 3 hours according to the warn cycle?",
+    );
+    assert.deepEqual(lastButtons.map((b) => [b.label, b.style]), [["Warn & mute (3h)", 1], ["Warn only", 2], ["Cancel", 2]]);
+    assert.equal((await confirmWarn("punish")).answer, warnCard("⚠️ Warned", "**brat** was warned by moderator **Moddy** because spam 4. That's their 4th warning, so they're muted for 3 hours."));
+    assert.equal(dms.at(-1), "dm-brat: You have been warned for the 4th time! By Moddy, with reason: spam 4. You will be muted for 3 hours.");
+    assert.ok(Math.abs(Date.parse(timeouts.get("brat")!) - (Date.now() + 3 * 3_600_000)) < 5000);
+
+    // warn 5: perma ban
+    assert.equal(
+      await run("warn", { user: "brat", reason: "spam 5" }),
+      "Warning **brat** (5th warning) for: spam 5\nDo you also want to ban them forever according to the warn cycle?",
+    );
+    assert.deepEqual(lastButtons.map((b) => [b.label, b.style]), [["Warn & ban forever", 4], ["Warn only", 2], ["Cancel", 2]]);
+    assert.equal((await confirmWarn("punish")).answer, warnCard("🔨 Banned", "**brat** was banned by moderator **Moddy** because spam 5. That's their 5th warning, so they're banned forever."));
+    assert.equal(dms.at(-1), "dm-brat: You have been warned for the 5th time! By Moddy, with reason: spam 5. You will be banned forever.");
     assert.equal(await getJson(env, "tempban:brat"), null, "a ban for good drops the old timer");
-    assert.equal(logs.at(-1), "🔨 Banned | **brat** was banned by moderator **Moddy** because spam 3. That's their third warning, so they're banned forever. | Member: <@brat> | Moderator: <@mod> | Warning: Third | So they're: banned forever | DM: Sent");
-    assert.match(await run("warnings", { user: "brat" }) ?? "", /^\*\*brat\*\* has 3 warnings:\n1\. <t:\d+:d> by <@junior>: spam 1\n2\. .*spam 2\n3\. .*spam 3$/);
+    assert.equal(logs.at(-1), "🔨 Banned | **brat** was banned by moderator **Moddy** because spam 5. That's their 5th warning, so they're banned forever. | Member: <@brat> | Moderator: <@mod> | Warning: 5th | So they're: banned forever | DM: Sent");
+    assert.match(await run("warnings", { user: "brat" }) ?? "", /^\*\*brat\*\* has 5 warnings:\n1\. <t:\d+:d> by <@junior>: spam 1\n2\. .*spam 2\n3\. .*spam 3\n4\. .*spam 4\n5\. .*spam 5$/);
+
+    // Cancel leaves warnings, mutes and bans untouched
+    const warnsBeforeCancel = await getJson<Array<{ reason: string }>>(env, "warns:brat");
+    await run("warn", { user: "brat", reason: "nevermind" });
+    assert.equal((await confirmWarn("cancel")).answer, "Warning cancelled.");
+    assert.deepEqual(lastPatchComponents, []);
+    assert.deepEqual(await getJson(env, "warns:brat"), warnsBeforeCancel);
+
+    // Warn only records the warning and DMs without muting or banning
+    timeouts.delete("temp");
+    banned.delete("temp");
+    assert.equal(
+      await run("warn", { user: "temp", reason: "gentle reminder" }),
+      "Warning **temp** (first warning) for: gentle reminder\nDo you also want to mute them for 30 minutes according to the warn cycle?",
+    );
+    assert.equal((await confirmWarn("only")).answer, warnCard("⚠️ Warned", "**temp** was warned by moderator **Moddy** because gentle reminder. That's their first warning (warn only)."));
+    assert.equal(dms.at(-1), "dm-temp: You have been warned for the first time! By Moddy, with reason: gentle reminder.");
+    assert.equal(timeouts.get("temp"), undefined, "warn only does not mute");
+    assert.equal(banned.has("temp"), false, "warn only does not ban");
+    assert.equal(logs.at(-1), "⚠️ Warned | **temp** was warned by moderator **Moddy** because gentle reminder. That's their first warning (warn only). | Member: <@temp> | Moderator: <@mod> | Warning: First | So they're: warned only | DM: Sent");
 
     // /revokewarn's dropdown lists their warnings newest first, and takes back the picked one or the latest
     const picks = await suggest("revokewarn", [{ name: "user", value: "brat" }, { name: "warning", value: "", focused: true }]);
-    assert.deepEqual(picks.map((c: { value: number }) => c.value), [3, 2, 1]);
-    assert.match(picks[2].name, /^1\. spam 1 \(\d{4}-\d{2}-\d{2}\)$/);
+    assert.deepEqual(picks.map((c: { value: number }) => c.value), [5, 4, 3, 2, 1]);
+    assert.match(picks[4].name, /^1\. spam 1 \(\d{4}-\d{2}-\d{2}\)$/);
     assert.deepEqual(await suggest("revokewarn", [{ name: "user", value: "brat" }, { name: "warning", value: "", focused: true }], { user: { id: "rando" }, permissions: "0", roles: [] }), [], "nobody else sees them");
-    assert.equal(await run("revokewarn", { user: "brat", warning: 1 }), said("↩️ Warning revoked", "**brat**'s warning 1 (spam 1) was revoked by moderator **Moddy**. They have 2 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
-    assert.equal(await run("revokewarn", { user: "brat" }), said("↩️ Warning revoked", "**brat**'s warning 2 (spam 3) was revoked by moderator **Moddy**. They have 1 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
-    assert.deepEqual((await getJson<Array<{ reason: string }>>(env, "warns:brat"))?.map((w) => w.reason), ["spam 2"]);
-    assert.equal(await run("revokewarn", { user: "brat", warning: 5 }), "**brat** only has 1 warning. Pick one from the list.");
+    assert.equal(await run("revokewarn", { user: "brat", warning: 1 }), said("↩️ Warning revoked", "**brat**'s warning 1 (spam 1) was revoked by moderator **Moddy**. They have 4 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
+    assert.equal(await run("revokewarn", { user: "brat" }), said("↩️ Warning revoked", "**brat**'s warning 4 (spam 5) was revoked by moderator **Moddy**. They have 3 left.", "A mute or ban it brought stays, so lift that with /revokemute or /revokeban."));
+    assert.deepEqual((await getJson<Array<{ reason: string }>>(env, "warns:brat"))?.map((w) => w.reason), ["spam 2", "spam 3", "spam 4"]);
+    assert.equal(await run("revokewarn", { user: "brat", warning: 5 }), "**brat** only has 3 warnings. Pick one from the list.");
 
     // a warning's short mute never shortens a longer one
     here.closed.communication_disabled_until = new Date(Date.now() + 86_400_000).toISOString();
     await run("warn", { user: "closed", reason: "again" });
+    await confirmWarn("punish");
     assert.ok(Date.parse(timeouts.get("closed")!) > Date.now() + 86_000_000);
 
     // /revokeban's dropdown lists who's banned, matching names or ids as they're typed
@@ -1350,6 +1442,7 @@ test("/ban, /mute, /warn and /lock with their revokes: dms, the ban log, the ste
     await deleteKey(env, "ban_log_channel");
     const listedBefore = channelsListed;
     await run("warn", { user: "temp", reason: "late" });
+    await confirmWarn("punish");
     assert.equal(channelsListed, listedBefore);
     assert.match(logs.at(-1) ?? "", /^⚠️ Warned \| \*\*temp\*\* was warned/);
     delete env.BAN_LOG_CHANNEL;
@@ -1367,7 +1460,7 @@ test("short names like /b, /ub and /uw run the real mod commands, dropdowns incl
   }
   const junior = { user: { id: "junior" }, permissions: "0", roles: ["junior-role"] };
   const keeper = { user: { id: "keeper" }, permissions: "0", roles: ["chart-role"] };
-  assert.equal((await slash({ type: 2, channel_id: "c", data: { name: "b", options: [] }, member: junior })).answer, "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.");
+  assert.equal((await slash({ type: 2, channel_id: "c", data: { name: "b", options: [] }, member: junior })).answer, "Junior mods can't ban by hand. Use /warn, the third warning bans for 2 weeks.");
   assert.equal((await slash({ type: 2, channel_id: "c", data: { name: "ub", options: [] }, member: junior })).answer, "Junior mods can't revoke bans. Ask a mod.");
   await putJson(env, "warns:someone", [{ reason: "loud", by: "keeper", at: 0 }]);
   const typing = await slash({ type: 4, data: { name: "uw", options: [{ name: "user", value: "someone" }, { name: "warning", value: "", focused: true }] }, member: keeper });

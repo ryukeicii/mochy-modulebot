@@ -14,6 +14,8 @@ const DefaultPrefix = "m!";
 const MaxPrefixLength = 5;
 // refusals and other private answers can't be hidden in a channel, so they clear themselves
 const PrivateAnswerMs = 20_000;
+// confirmation prompts stay until clicked, or clear themselves once their token expires
+const ConfirmAnswerMs = 5 * 60_000;
 const GuildFactsMs = 10 * 60 * 1000;
 const AllPermissions = (1n << 53n) - 1n;
 // these need discord's own reply token, a box, or are the owner's toy
@@ -159,8 +161,9 @@ export class PrefixRunner {
       if (outcome.done) await reply(outcome.embed ? { embeds: [outcome.embed] } : { content: outcome.text });
       const quiet = outcome.done ? outcome.note : outcome.text;
       if (!quiet) return;
-      const sent = await reply({ content: quiet });
-      const timer = setTimeout(() => void botWrite(this.env, "DELETE", `/channels/${message.channel_id}/messages/${sent.id}`).catch(() => {}), PrivateAnswerMs);
+      const sent = await reply(outcome.components ? { content: quiet, components: outcome.components } : { content: quiet });
+      const deleteAfter = outcome.components ? ConfirmAnswerMs : PrivateAnswerMs;
+      const timer = setTimeout(() => void botWrite(this.env, "DELETE", `/channels/${message.channel_id}/messages/${sent.id}`).catch(() => {}), deleteAfter);
       (timer as { unref?: () => void }).unref?.();
     } catch (e) {
       console.log(`couldn't answer a prefix command: ${(e as Error).message}`);

@@ -2,7 +2,7 @@
 
 import type { Interaction, Outcome } from "./commands.ts";
 import { bot, botWrite, DiscordError } from "./discord.ts";
-import { Day, describeSpan, Forever, inWords, Minute, ordinal, parseDuration, type Span } from "./duration.ts";
+import { Day, describeSpan, Forever, Hour, inWords, Minute, ordinal, parseDuration, Week, type Span } from "./duration.ts";
 import { modRolesOf, type Env } from "./env.ts";
 import { card, dm, field, Looks, modLog, unsendDm, type Field } from "./modlog.ts";
 import { Administrator, isStaff } from "./permissions.ts";
@@ -14,16 +14,37 @@ const MaxMute = 28 * Day;
 const MaxLiftsPerRun = 8;
 export const NotStaff = "Only the mods and the server's admins can do that.";
 const BadDuration = "I couldn't read that duration. Try something like 30m, 2h, 3d, 1w or forever.";
-const JuniorCantBan = "Junior mods can't ban by hand. Use /warn, the second warning bans for 3 days.";
+const JuniorCantBan = "Junior mods can't ban by hand. Use /warn, the third warning bans for 2 weeks.";
+const PendingWarnTtlSeconds = 5 * 60;
+const ActionRow = 1;
+const Button = 2;
+const Primary = 1;
+const Secondary = 2;
+const Danger = 4;
 
 type Punishment = { kind: "mute"; ms: number } | { kind: "ban"; span: Span; deleteSeconds?: number };
 
-// the first warning mutes for half an hour, the second bans for 3 days, and every one after that bans for good
-const WarnSteps: Punishment[] = [
+// 1st mutes 30 min, 2nd mutes 3 days, 3rd bans 2 weeks, 4th mutes 3 hours, 5th+ bans for good
+export const WarnSteps: Punishment[] = [
   { kind: "mute", ms: 30 * Minute },
-  { kind: "ban", span: 3 * Day },
+  { kind: "mute", ms: 3 * Day },
+  { kind: "ban", span: 2 * Week },
+  { kind: "mute", ms: 3 * Hour },
   { kind: "ban", span: Forever },
 ];
+
+interface PendingWarn {
+  mod: Person;
+  target: Target;
+  reason: string;
+  count: number;
+  step: Punishment;
+  via: "slash" | "prefix";
+}
+
+export type WarnComponentResult =
+  | { kind: "ephemeral"; text: string; expired?: boolean; staff?: boolean }
+  | { kind: "updated"; via: "slash" | "prefix"; text: string; embed?: unknown; note?: string; done?: boolean };
 
 interface NoteParts {
   span: string;
@@ -115,25 +136,92 @@ export async function muteCommand(event: Interaction, env: Env): Promise<Outcome
   return { text: news, embed: card(Looks.mute, news, [length], who.target), done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
 }
 
-// each warning counts up and brings its own step; the count is only kept once the step worked
+// asks the mod to confirm whether to also mute/ban according to the warn cycle, warn only, or cancel (works for both slash and prefix)
 export async function warnCommand(event: Interaction, env: Env): Promise<Outcome> {
   const who = await involved(event, env, { mustBeHere: true, checkRank: true });
   if (typeof who === "string") return { text: who };
   const reason = text(event, "reason");
-  const key = `warns:${who.target.id}`;
-  const warnings = (await getJson<Warning[]>(env, key)) ?? [];
+  const warnings = (await getJson<Warning[]>(env, `warns:${who.target.id}`)) ?? [];
   const count = warnings.length + 1;
   const step = WarnSteps[Math.min(count, WarnSteps.length) - 1];
-  const note = `You have been warned for the ${ordinal(count)} time! By ${who.mod.name}, with reason: ${reason}. You will be ${described(step)}.`;
-  const done = await punish(env, who, step, reason, note);
-  if (typeof done === "string") return { text: done };
-  await putJson(env, key, [...warnings, { reason, by: who.mod.id, at: Date.now() }]);
-  const what = step.kind === "ban" ? "banned" : "warned";
-  const news = `**${who.target.name}** was ${what} by moderator **${who.mod.name}** because ${reason}. That's their ${ordinal(count)} warning, so they're ${described(step)}.`;
-  const look = step.kind === "ban" ? Looks.ban : Looks.warn;
-  const steps = [field("Warning", capitalized(ordinal(count))), field("So they're", described(step))];
-  const logged = await modLog(env, card(look, news, [...people(who), ...steps, dmField(who.target, done)], who.target));
-  return { text: news, embed: card(look, news, steps, who.target), done: true, note: aside(dmTrouble(who.target, done), logTrouble(logged)) };
+  const token = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  const via: PendingWarn["via"] = event.token ? "slash" : "prefix";
+  const pending: PendingWarn = { mod: who.mod, target: who.target, reason, count, step, via };
+  await putJson(env, `pending_warn:${token}`, pending, PendingWarnTtlSeconds);
+  const prompt = `Warning **${who.target.name}** (${ordinal(count)} warning) for: ${reason}\nDo you also want to ${actionPhrase(step)} according to the warn cycle?`;
+  return {
+    text: prompt,
+    components: [
+      {
+        type: ActionRow,
+        components: [
+          { type: Button, style: step.kind === "ban" ? Danger : Primary, label: punishButtonLabel(step), custom_id: `warn:punish:${token}` },
+          { type: Button, style: Secondary, label: "Warn only", custom_id: `warn:only:${token}` },
+          { type: Button, style: Secondary, label: "Cancel", custom_id: `warn:cancel:${token}` },
+        ],
+      },
+    ],
+  };
+}
+
+// handles clicks on the warn confirmation buttons (Warn & mute/ban, Warn only, Cancel)
+export async function handleWarnComponent(event: Interaction, env: Env): Promise<WarnComponentResult> {
+  const parts = (event.data?.custom_id ?? "").split(":");
+  if (parts.length !== 3 || parts[0] !== "warn") return { kind: "ephemeral", text: "That button is no longer valid." };
+  const [, action, token] = parts;
+  if ((action !== "punish" && action !== "only" && action !== "cancel") || !/^[a-f0-9]+$/i.test(token)) {
+    return { kind: "ephemeral", text: "That button is no longer valid." };
+  }
+  const pendingKey = `pending_warn:${token}`;
+  const pending = await getJson<PendingWarn>(env, pendingKey);
+  if (!pending) {
+    return {
+      kind: "ephemeral",
+      text: "That warning confirmation expired or was already used.",
+      expired: true,
+      staff: isStaff(event.member, modRolesOf(env)),
+    };
+  }
+  const clickerId = event.member?.user.id;
+  if (!clickerId || clickerId !== pending.mod.id) {
+    return { kind: "ephemeral", text: `Only **${pending.mod.name}** can confirm this warning.` };
+  }
+  await deleteKey(env, pendingKey);
+  if (!isStaff(event.member, modRolesOf(env))) {
+    return { kind: "updated", via: pending.via, text: NotStaff };
+  }
+  if (action === "cancel") {
+    return { kind: "updated", via: pending.via, text: pending.via === "slash" ? "Warning cancelled." : "" };
+  }
+  return await applyWarn(env, pending, action === "punish");
+}
+
+// records the warning and optionally applies its warn-cycle mute or ban; the count is only kept once the step worked
+async function applyWarn(env: Env, pending: PendingWarn, applyPunishment: boolean): Promise<WarnComponentResult> {
+  const { mod, target, reason, step, via } = pending;
+  const key = `warns:${target.id}`;
+  const warnings = (await getJson<Warning[]>(env, key)) ?? [];
+  const count = warnings.length + 1;
+  if (applyPunishment) {
+    const note = `You have been warned for the ${ordinal(count)} time! By ${mod.name}, with reason: ${reason}. You will be ${described(step)}.`;
+    const done = await punish(env, { mod, target }, step, reason, note);
+    if (typeof done === "string") return { kind: "updated", via, text: done };
+    await putJson(env, key, [...warnings, { reason, by: mod.id, at: Date.now() }]);
+    const what = step.kind === "ban" ? "banned" : "warned";
+    const news = `**${target.name}** was ${what} by moderator **${mod.name}** because ${reason}. That's their ${ordinal(count)} warning, so they're ${described(step)}.`;
+    const look = step.kind === "ban" ? Looks.ban : Looks.warn;
+    const steps = [field("Warning", capitalized(ordinal(count))), field("So they're", described(step))];
+    const logged = await modLog(env, card(look, news, [...people({ mod, target }), ...steps, dmField(target, done)], target));
+    return { kind: "updated", via, text: news, embed: card(look, news, steps, target), done: true, note: aside(dmTrouble(target, done), logTrouble(logged)) };
+  }
+  const note = `You have been warned for the ${ordinal(count)} time! By ${mod.name}, with reason: ${reason}.`;
+  const sent = target.member ? await dm(env, target.id, note) : null;
+  const done = { dmSent: !!sent };
+  await putJson(env, key, [...warnings, { reason, by: mod.id, at: Date.now() }]);
+  const news = `**${target.name}** was warned by moderator **${mod.name}** because ${reason}. That's their ${ordinal(count)} warning (warn only).`;
+  const steps = [field("Warning", capitalized(ordinal(count))), field("So they're", "warned only")];
+  const logged = await modLog(env, card(Looks.warn, news, [...people({ mod, target }), ...steps, dmField(target, done)], target));
+  return { kind: "updated", via, text: news, embed: card(Looks.warn, news, steps, target), done: true, note: aside(dmTrouble(target, done), logTrouble(logged)) };
 }
 
 export async function warningsCommand(event: Interaction, env: Env): Promise<Outcome> {
@@ -245,6 +333,22 @@ export function text(event: Interaction, name: string): string {
 
 function described(what: Punishment): string {
   return what.kind === "mute" ? `muted ${describeSpan(what.ms)}` : `banned ${describeSpan(what.span)}`;
+}
+
+function actionPhrase(what: Punishment): string {
+  return what.kind === "mute" ? `mute them ${describeSpan(what.ms)}` : `ban them ${describeSpan(what.span)}`;
+}
+
+function punishButtonLabel(what: Punishment): string {
+  if (what.kind === "mute") return `Warn & mute (${shortSpan(what.ms)})`;
+  return what.span === Forever ? "Warn & ban forever" : `Warn & ban (${shortSpan(what.span)})`;
+}
+
+function shortSpan(ms: number): string {
+  if (ms % Week === 0) return `${ms / Week}w`;
+  if (ms % Day === 0) return `${ms / Day}d`;
+  if (ms % Hour === 0) return `${ms / Hour}h`;
+  return `${Math.round(ms / Minute)}m`;
 }
 
 export function auditReason(mod: Person, reason: string): string {
