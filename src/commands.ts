@@ -28,6 +28,7 @@ import { banCommand, muteCommand, warnCommand, warningsCommand } from "./moderat
 import { revokeBanCommand, revokeMuteCommand, revokeWarnCommand } from "./revoke.ts";
 import { publishedCard, updatedCard } from "./announce.ts";
 import { descriptionCommand } from "./description.ts";
+import { embedCommand } from "./embed.ts";
 
 // a pack reads every archive in one go, so it stays small enough to finish well inside a worker's limits
 const MaxPackItems = 10;
@@ -38,6 +39,7 @@ const NoPictures = "That message has no pictures.";
 
 export interface Interaction {
   type: number;
+  id?: string;
   application_id: string;
   token: string;
   channel_id?: string;
@@ -46,10 +48,11 @@ export interface Interaction {
   member?: { user: { id: string; username?: string; global_name?: string | null }; nick?: string | null; permissions: string; roles?: string[] };
 }
 
-// the people a user option points at; members only for those still in the server
+// the people a user option points at, members only for those still in the server, and the files sent with a command
 export interface Resolved {
   users?: Record<string, { id: string; username: string; global_name?: string | null; avatar?: string | null }>;
   members?: Record<string, { roles: string[]; nick?: string | null; communication_disabled_until?: string | null }>;
+  attachments?: Record<string, Attachment>;
 }
 
 // what a submitted box sends back: rows of inputs, or a label around one
@@ -108,6 +111,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   revokewarn: revokeWarnCommand,
   lock: lockCommand,
   unlock: unlockCommand,
+  embed: embedCommand,
   prefix: prefixCommand,
 };
 

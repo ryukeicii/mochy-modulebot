@@ -6,6 +6,7 @@ import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
 import { descriptionBox, descriptionFromBox, isDescriptionBox, wantsBox } from "./description.ts";
 import { botWrite, deleteReply, editReply, followUp } from "./discord.ts";
+import { embedBox, embedFromBox, isEmbedBox, wantsEmbedBox } from "./embed.ts";
 import type { Context, Env } from "./env.ts";
 import { handleWarnComponent, type WarnComponentResult } from "./moderation.ts";
 import { handlePromptComponent } from "./prompt.ts";
@@ -67,6 +68,14 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
   }
   if (event.type === BoxSent && isDescriptionBox(event)) {
     ctx.waitUntil(answer(event, env, descriptionFromBox));
+    return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
+  }
+  if (event.type === Command && event.data?.name === "embed" && wantsEmbedBox(event)) {
+    const box = await embedBox(event, env).catch(() => "Something went wrong. Try again in a minute.");
+    return reply(typeof box === "string" ? { type: Answer, data: { content: box, flags: OnlyYou } } : { type: OpenBox, data: box });
+  }
+  if (event.type === BoxSent && isEmbedBox(event)) {
+    ctx.waitUntil(answer(event, env, embedFromBox));
     return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
   }
   const run = event.type === Command ? Commands[event.data?.name ?? ""] : undefined;

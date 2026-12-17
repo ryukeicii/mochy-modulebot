@@ -41,6 +41,17 @@ export async function botWrite<T = void>(env: Env, method: string, path: string,
   return (response.status === 204 ? undefined : await response.json().catch(() => undefined)) as T;
 }
 
+// a message with files as the bot: the words and cards go in payload_json, and a card points at a file by attachment://its-name
+export async function botUpload<T = void>(env: Env, path: string, message: MessageBody, files: Array<{ name: string; type: string; bytes: ArrayBuffer }>): Promise<T> {
+  const form = new FormData();
+  const attachments = files.map((file, index) => ({ id: index, filename: file.name }));
+  form.append("payload_json", JSON.stringify({ ...message, attachments, allowed_mentions: { parse: [] } }));
+  files.forEach((file, index) => form.append(`files[${index}]`, new Blob([file.bytes], { type: file.type }), file.name));
+  const response = await call(path, `Bot ${env.BOT_TOKEN}`, { method: "POST", body: form });
+  if (!response.ok) throw new DiscordError(response.status, await response.text());
+  return (await response.json().catch(() => undefined)) as T;
+}
+
 export const asUser = (token: string, path: string) => call(path, `Bearer ${token}`);
 
 export interface Tokens {

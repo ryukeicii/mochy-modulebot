@@ -94,11 +94,11 @@ function option(event: Interaction, name: string): string {
   return String(event.data?.options?.find((o) => o.name === name)?.value ?? "").trim();
 }
 
-// discord nests the typed words in rows, or in a label on newer clients
-function boxValue(event: Interaction): string {
+// discord nests the typed words in rows, or in a label on newer clients; /embed's box reads its fields the same way
+export function boxValue(event: Interaction, field = BoxField): string {
   for (const row of event.data?.components ?? []) {
     for (const input of [...(row.components ?? []), ...(row.component ? [row.component] : [])]) {
-      if (input.custom_id === BoxField) return input.value ?? "";
+      if (input.custom_id === field) return input.value ?? "";
     }
   }
   return "";

@@ -18,8 +18,8 @@ const PrivateAnswerMs = 20_000;
 const ConfirmAnswerMs = 5 * 60_000;
 const GuildFactsMs = 10 * 60 * 1000;
 const AllPermissions = (1n << 53n) - 1n;
-// these need discord's own reply token, a box, or are the owner's toy
-const SlashOnly = new Set(["disgrace", "purge"]);
+// these need discord's own reply token, a box or an uploaded picture, or are the owner's toy
+const SlashOnly = new Set(["disgrace", "purge", "embed"]);
 // a typed argument in quotes, or one word
 const Argument = /"([^"]*)"|(\S+)/g;
 
