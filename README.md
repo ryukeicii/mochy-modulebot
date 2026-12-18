@@ -60,12 +60,13 @@ later" list (how to bring out a new version for that kind of module, `/descripti
 | `/warn` | `user` and `reason`. The first warning mutes for 30 minutes, the second bans for 3 days, the third and every one after bans for good; the DM says which warning it is and what happens, and a warning that bans is said in the channel like `/ban`. Warnings never run out. |
 | `/warnings`, `/revokewarn` | List someone's warnings, or take one back, picked from a dropdown of their warnings (the latest when left empty). A mute or ban it brought stays. |
 | `/lock`, `/unlock` | Only staff can talk in a text, announcement or forum channel (this one, or the one picked), until `/unlock` or an optional `duration` runs out. The old permissions come back exactly as they were. |
+| `/embed` | Posts a card as the bot in this channel, or the `channel` picked: a `title`, `text` (`\n` for a new line), a hex `color` (green when empty) and an `image` sent with the command. The picture is uploaded with the bot's message, so it doesn't vanish when the command's own upload link runs out. With no title or text it opens a box to write them in, and the picture waits 15 minutes for it. Slash only. |
 | `/whatis` | Answers everyone with a link to the module guide. |
 | `/src` | Answers everyone with a link to this repo. |
 | `/web` | Answers everyone with mochy.fun, where Mochy is for PC (Linux, Windows, macOS) and Android. |
 | `/help` | Lists every command and what it does, only for whoever asked. |
 
-The mod commands (`/ban` down to `/unlock`) are for members with a role in `CHART_ROLES` or `MOD_ROLES` (the junior mods), the server's owner and its admins.
+The mod commands (`/ban` down to `/embed`) are for members with a role in `CHART_ROLES` or `MOD_ROLES` (the junior mods), the server's owner and its admins.
 Junior mods can't `/ban` or `/revokeban`; they only ban through `/warn`'s steps. Short names run the same commands: `/b` (ban), `/m` (mute), `/w` (warn), `/ub` `/uban` `/unban` (revokeban), `/um` `/umute` `/unmute` (revokemute) and `/uw` `/uwarn` `/unwarn` (revokewarn); they live in each command's `aliases` in `src/catalog.ts`. When one works, the bot posts a card saying what happened
 in the channel for everyone ("**X** was banned by moderator **Y** because Z"); when something's wrong, or there's something
 only the mod should know (their DMs were closed), only the mod sees it. `/warnings` stays private. Nobody can use them on the

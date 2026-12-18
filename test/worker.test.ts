@@ -123,6 +123,8 @@ const answers: string[] = [];
 const later: Array<typeof olderZip> = [];
 
 const deletedMessages: string[] = [];
+// what /embed posted as the bot: the card, and the files sent with it by name
+const postedCards: Array<{ channel: string; embeds: any[]; attachments?: any[]; files: string[] }> = [];
 let botCalls = 0;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -165,6 +167,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "DELETE" && path.includes("/messages/")) {
       deletedMessages.push(path);
       return new Response(null, { status: 204 });
+    }
+    // the cards channel takes the bot's posts, the closed one says no like a channel it can't send in
+    const cardChannel = init?.method === "POST" ? path.match(/^\/channels\/(cards|closed)\/messages$/)?.[1] : undefined;
+    if (cardChannel === "closed") return new Response('{"message": "Missing Permissions", "code": 50013}', { status: 403 });
+    if (cardChannel) {
+      const form = init?.body instanceof FormData ? init.body : null;
+      const sent = JSON.parse(form ? String(form.get("payload_json")) : String(init?.body));
+      const files = form ? [...form.entries()].filter(([key]) => key.startsWith("files[")).map(([, file]) => (file as File).name) : [];
+      postedCards.push({ channel: cardChannel, embeds: sent.embeds, attachments: sent.attachments, files });
+      return ok({ id: `m${postedCards.length}`, channel_id: cardChannel });
     }
     if (init?.method === "PUT" && path === "/applications/client/guilds/g/commands") {
       return ok([]);
@@ -1494,4 +1506,43 @@ test("/description changes the store page's words, typed or in a box", async () 
   assert.equal((await box("")).answer, done("Cleared the store description for **Liquid Glass**."));
   assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "");
   assert.match((await box("sneaky", { user: { id: "fan" }, permissions: "0" })).answer ?? "", /Only the person who made this post/);
+});
+
+test("/embed posts a card as the bot with a picture, typed or in a box, only for mods", async () => {
+  const mod = { user: { id: "mod" }, permissions: "0", roles: ["junior-role"] };
+  const banner = { id: "pic", filename: "My Banner.png", size: 1000, url: "https://cdn.test/banner.png", content_type: "image/png" };
+  const embed = (options: Array<{ name: string; value: string }>, who: Record<string, unknown> = mod, attachments: Record<string, unknown> = {}) =>
+    slash({ type: 2, id: "i1", channel_id: "cards", data: { name: "embed", options, resolved: { attachments } }, member: who });
+  const box = (key: string, title: string, text: string) =>
+    slash({ type: 5, channel_id: "cards", data: { custom_id: `embed:${key}`, components: [{ type: 1, components: [{ type: 4, custom_id: "title", value: title }] }, { type: 1, components: [{ type: 4, custom_id: "text", value: text }] }] }, member: mod });
+
+  // someone who isn't a mod gets a no, and nothing is posted
+  assert.equal((await embed([{ name: "title", value: "hi" }], { user: { id: "fan" }, permissions: "0" })).answer, "Only the mods and the server's admins can do that.");
+  assert.equal(postedCards.length, 0);
+
+  // typed words make a green card, \n making a new line, and the private answer links to it
+  const typed = await embed([{ name: "title", value: "Mochy 10.3.2" }, { name: "text", value: "lyrics fixed\\nfaster skips" }]);
+  assert.equal(typed.answer, "Posted it in <#cards>: https://discord.com/channels/g/cards/m1");
+  assert.deepEqual(postedCards[0], { channel: "cards", embeds: [{ color: 0x57f287, title: "Mochy 10.3.2", description: "lyrics fixed\nfaster skips" }], attachments: undefined, files: [] });
+
+  // a picture goes up with the message under a plain name the card points at, in the colour asked for
+  await embed([{ name: "title", value: "New look" }, { name: "image", value: "pic" }, { name: "color", value: "#f80" }], mod, { pic: banner });
+  assert.deepEqual(postedCards[1].embeds, [{ color: 0xff8800, title: "New look", image: { url: "attachment://My_Banner.png" } }]);
+  assert.deepEqual(postedCards[1].attachments, [{ id: 0, filename: "My_Banner.png" }]);
+  assert.deepEqual(postedCards[1].files, ["My_Banner.png"]);
+
+  // what it can't use is said plainly
+  assert.match((await embed([{ name: "title", value: "x" }, { name: "color", value: "mint" }])).answer ?? "", /couldn't read that colour/);
+  assert.match((await embed([{ name: "title", value: "x" }, { name: "image", value: "z" }], mod, { z: { ...banner, filename: "notes.txt", content_type: "text/plain" } })).answer ?? "", /isn't a picture/);
+  assert.match((await embed([{ name: "title", value: "x" }, { name: "channel", value: "closed" }])).answer ?? "", /I can't post in <#closed>/);
+
+  // without a title or words a box opens, and the picture sent with the command waits for it
+  const opened = await embed([{ name: "image", value: "pic" }], mod, { pic: banner });
+  assert.equal(opened.type, 9);
+  assert.equal(opened.data.custom_id, "embed:i1");
+  assert.equal((await box("i1", "Patch notes", "line one\nline two")).answer, "Posted it in <#cards>: https://discord.com/channels/g/cards/m3");
+  assert.deepEqual(postedCards[2].embeds, [{ color: 0x57f287, title: "Patch notes", description: "line one\nline two", image: { url: "attachment://My_Banner.png" } }]);
+  // a box answered twice, or after its wait ran out, finds nothing to post
+  assert.match((await box("i1", "again", "")).answer ?? "", /open too long/);
+  assert.equal(postedCards.length, 3);
 });
