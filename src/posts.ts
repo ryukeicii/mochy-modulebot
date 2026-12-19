@@ -29,6 +29,39 @@ export function isPaid(tagNames: string[], forumPaid: boolean): boolean {
   return forumPaid || tagNames.some((name) => /paid|premium/i.test(name));
 }
 
+// the forum's two ai tags, "Fully AI Generated" and "Contains AI Assets"; fully generated wins when both are on
+export type AiUse = "none" | "contains" | "full";
+
+export function aiOf(tagNames: string[]): AiUse {
+  if (tagNames.some(isFullyAiTag)) return "full";
+  if (tagNames.some(isContainsAiTag)) return "contains";
+  return "none";
+}
+
+// the higher of two answers, so neither the tags nor the form can quietly lower what the other one says
+export function moreAi(a: AiUse | undefined, b: AiUse | undefined): AiUse {
+  const rank = { none: 0, contains: 1, full: 2 } as const;
+  return rank[a ?? "none"] >= rank[b ?? "none"] ? (a ?? "none") : (b ?? "none");
+}
+
+// looks and player themes are judged by how they look, so they need at least one preview to be published
+export function needsPreviews(tagNames: string[]): boolean {
+  return tagNames.some((name) => /^looks?$|player\s*theme/i.test(name.trim()));
+}
+
+// they say how a module was made, not what it is, so they stay out of the store's category chips
+export function isAiTag(name: string): boolean {
+  return isFullyAiTag(name) || isContainsAiTag(name);
+}
+
+function isFullyAiTag(name: string): boolean {
+  return /fully\s*ai/i.test(name);
+}
+
+function isContainsAiTag(name: string): boolean {
+  return /contains\s*ai/i.test(name);
+}
+
 // the first line or two of the post, for when the manifest has no description of its own
 export function summary(content: string, max = 240): string {
   const text = content.replace(/```[\s\S]*?```/g, "").replace(/\s+/g, " ").trim();

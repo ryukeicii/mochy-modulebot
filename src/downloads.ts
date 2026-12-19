@@ -16,12 +16,28 @@ const RateLimitPerMin = 20;
 const MaxRateEntries = 2_000;
 
 const CreateTableSql = "CREATE TABLE IF NOT EXISTS module_downloads (post_id TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0)";
+// the same hits by day, so the store can rank this week against last week; only two weeks and a day are kept
+const CreateDailySql = "CREATE TABLE IF NOT EXISTS module_downloads_daily (post_id TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (post_id, day))";
+const DayMs = 86_400_000;
+const KeepDays = 15;
+
+/** this week's downloads (today and the six days before) and the week before that */
+export interface Week {
+  week: number;
+  last: number;
+}
 
 let tableReady = false;
 let dbCounts: Map<string, number> | null = null;
 let cacheLoadedAt = 0;
 let pendingDeltas = new Map<string, number>();
 let pendingTotal = 0;
+// the same pending hits keyed "post|day"
+let pendingDaily = new Map<string, number>();
+let dbWeekly: Map<string, Week> | null = null;
+let weeklyLoadedAt = 0;
+// the day the weekly sums were read on, so they're read again once the week moves on
+let weeklyDay = -1;
 let lastFlushAt = 0;
 let flushPromise: Promise<void> | null = null;
 // a flush already waiting to run in this isolate, so a quiet isolate still writes its last hits before it's put away
@@ -38,6 +54,10 @@ export function resetDownloadsForTest(): void {
   cacheLoadedAt = 0;
   pendingDeltas = new Map();
   pendingTotal = 0;
+  pendingDaily = new Map();
+  dbWeekly = null;
+  weeklyLoadedAt = 0;
+  weeklyDay = -1;
   lastFlushAt = 0;
   flushPromise = null;
   flushScheduled = false;
@@ -68,6 +88,8 @@ export function recordDownload(env: Env, ctx: Context, postId: string, userId: s
   if (recentHits.size >= MaxRecentEntries) pruneRecent(now);
   recentHits.set(key, now);
   pendingDeltas.set(postId, (pendingDeltas.get(postId) ?? 0) + 1);
+  const dayKey = `${postId}|${dayOf(now)}`;
+  pendingDaily.set(dayKey, (pendingDaily.get(dayKey) ?? 0) + 1);
   pendingTotal += 1;
   if (!flushPromise && (lastFlushAt === 0 || now - lastFlushAt >= FlushIntervalMs || pendingTotal >= FlushBatchThreshold)) {
     ctx.waitUntil(flushDownloads(env));
@@ -96,8 +118,10 @@ export async function flushDownloads(env: Env): Promise<void> {
   }
   if (pendingDeltas.size === 0) return;
   const snapshot = pendingDeltas;
+  const daily = pendingDaily;
   const count = pendingTotal;
   pendingDeltas = new Map();
+  pendingDaily = new Map();
   pendingTotal = 0;
   lastFlushAt = Date.now();
   const job = (async () => {
@@ -108,14 +132,24 @@ export async function flushDownloads(env: Env): Promise<void> {
           "INSERT INTO module_downloads (post_id, count) VALUES (?, ?) ON CONFLICT(post_id) DO UPDATE SET count = count + excluded.count",
         ).bind(postId, delta),
       );
+      for (const [key, delta] of daily) {
+        const [postId, day] = splitDayKey(key);
+        statements.push(
+          env.DB.prepare(
+            "INSERT INTO module_downloads_daily (post_id, day, count) VALUES (?, ?, ?) ON CONFLICT(post_id, day) DO UPDATE SET count = count + excluded.count",
+          ).bind(postId, day, delta),
+        );
+      }
       await env.DB.batch(statements);
       // fold committed deltas into the cached baseline so reads stay exact without another d1 query
       if (dbCounts) {
         for (const [postId, delta] of snapshot) dbCounts.set(postId, (dbCounts.get(postId) ?? 0) + delta);
       }
+      if (dbWeekly) addDaily(dbWeekly, daily, weeklyDay);
     } catch (e) {
       // keep the deltas if d1 hiccuped so the next flush picks them back up
       for (const [postId, delta] of snapshot) pendingDeltas.set(postId, (pendingDeltas.get(postId) ?? 0) + delta);
+      for (const [key, delta] of daily) pendingDaily.set(key, (pendingDaily.get(key) ?? 0) + delta);
       pendingTotal += count;
       console.log(`couldn't flush download counts: ${(e as Error).message}`);
     } finally {
@@ -144,10 +178,58 @@ export async function loadDownloadCounts(env: Env, fresh = false): Promise<Map<s
   return merged;
 }
 
+/** every post's downloads this week and last week, read at most once a minute and again when the day changes, with unflushed hits on top */
+export async function loadWeeklyCounts(env: Env, now = Date.now()): Promise<Map<string, Week>> {
+  const today = dayOf(now);
+  if (!dbWeekly || today !== weeklyDay || now - weeklyLoadedAt >= CountsCacheTtlMs) {
+    await ensureTable(env);
+    const { results } = await env.DB.prepare(
+      "SELECT post_id, SUM(CASE WHEN day > ?1 - 7 THEN count ELSE 0 END) AS week, SUM(CASE WHEN day <= ?1 - 7 THEN count ELSE 0 END) AS last FROM module_downloads_daily WHERE day > ?1 - 14 GROUP BY post_id",
+    ).bind(today).all<{ post_id: string; week: number; last: number }>();
+    const map = new Map<string, Week>();
+    for (const row of results) map.set(row.post_id, { week: Number(row.week), last: Number(row.last) });
+    dbWeekly = map;
+    weeklyLoadedAt = now;
+    weeklyDay = today;
+  }
+  const merged = new Map([...dbWeekly].map(([postId, week]) => [postId, { ...week }]));
+  addDaily(merged, pendingDaily, today);
+  return merged;
+}
+
+/** drops the days too old to count for either week; run by the cron */
+export async function pruneDailyDownloads(env: Env, now = Date.now()): Promise<void> {
+  await ensureTable(env);
+  await env.DB.prepare("DELETE FROM module_downloads_daily WHERE day < ?").bind(dayOf(now) - KeepDays).run();
+}
+
 async function ensureTable(env: Env): Promise<void> {
   if (tableReady) return;
   await env.DB.prepare(CreateTableSql).run();
+  await env.DB.prepare(CreateDailySql).run();
   tableReady = true;
+}
+
+function dayOf(ms: number): number {
+  return Math.floor(ms / DayMs);
+}
+
+function splitDayKey(key: string): [string, number] {
+  const cut = key.lastIndexOf("|");
+  return [key.slice(0, cut), Number(key.slice(cut + 1))];
+}
+
+// hits counted by day into this week or last week, as seen from today; older ones count for neither
+function addDaily(into: Map<string, Week>, daily: Map<string, number>, today: number): void {
+  for (const [key, delta] of daily) {
+    const [postId, day] = splitDayKey(key);
+    const age = today - day;
+    if (age < 0 || age >= 14) continue;
+    const week = into.get(postId) ?? { week: 0, last: 0 };
+    if (age < 7) week.week += delta;
+    else week.last += delta;
+    into.set(postId, week);
+  }
 }
 
 function pruneRecent(now: number): void {

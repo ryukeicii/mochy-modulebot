@@ -12,6 +12,23 @@ CREATE TABLE IF NOT EXISTS module_downloads (
   count INTEGER NOT NULL DEFAULT 0
 );
 
+-- the same downloads by day (days since 1970), two weeks and a day kept, for this week against last week in trending
+CREATE TABLE IF NOT EXISTS module_downloads_daily (
+  post_id TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (post_id, day)
+);
+
+-- who saved which module with the heart in the store, for their favourites and the most favourited chart
+CREATE TABLE IF NOT EXISTS favourites (
+  user_id TEXT NOT NULL,
+  post_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_favourites_post ON favourites(post_id);
+
 -- binary assets (module icons and store pictures), chunked so pictures up to 8 MB stay under d1's 2 MB row limit
 CREATE TABLE IF NOT EXISTS blobs (
   key TEXT PRIMARY KEY,
