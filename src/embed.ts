@@ -1,7 +1,7 @@
 // /embed: mods post a card as the bot, with a title, words, a colour and a picture sent with the command; without any words it opens a box to write them in
 
 import type { Interaction, Outcome } from "./commands.ts";
-import { boxValue, type DescriptionBox } from "./description.ts";
+import { boxValue, type Box } from "./box.ts";
 import { botUpload, botWrite, DiscordError } from "./discord.ts";
 import { modRolesOf, type Env } from "./env.ts";
 import { isImage } from "./listing.ts";
@@ -59,7 +59,7 @@ export async function embedCommand(event: Interaction, env: Env): Promise<Outcom
 }
 
 // the picture and channel are kept for the box's answer, which only carries the typed words; this has to come back within discord's 3 seconds
-export async function embedBox(event: Interaction, env: Env): Promise<DescriptionBox | string> {
+export async function embedBox(event: Interaction, env: Env): Promise<Box | string> {
   if (!isStaff(event.member, modRolesOf(env))) return NotStaff;
   const draft = draftFrom(event);
   if (typeof draft === "string") return draft;

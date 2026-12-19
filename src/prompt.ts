@@ -92,12 +92,16 @@ export async function promptForMessage(env: Env, thread: Thread, message: Messag
         ]);
         return true;
       }
+      // pictures are picked on the form now, so there's no need to wait for a banner
       await sendPrompt(
         env,
         thread.id,
         message.id,
-        `saw ${label} but there's no banner pic yet. drop a banner pic here and I'll pop up the Publish Pack button, or run \`/modulepack\``,
-        [{ style: Secondary, label: "Got it", custom_id: `prompt:dismiss:${thread.id}:${message.id}` }],
+        `saw ${label}, wanna publish them as a pack? you'll pick the pictures on the form`,
+        [
+          { style: Success, label: "Publish Pack", custom_id: `prompt:modulepack:${thread.id}:${message.id}` },
+          { style: Secondary, label: "Nah", custom_id: `prompt:dismiss:${thread.id}:${message.id}` },
+        ],
       );
       return true;
     }
@@ -154,17 +158,13 @@ export async function promptForMessage(env: Env, thread: Thread, message: Messag
         return true;
       }
       const text = pick([
-        `saw **${file.filename}** but there's no banner pic yet. drop a pic here and I'll pop up the Publish button, or run \`/publish\``,
-        `yo **${file.filename}** needs a banner picture first, drop one here or run \`/publish\``,
-        `got **${file.filename}**, just drop a banner image here to publish it to the store`,
+        `yo you want to publish **${file.filename}** to the store? you'll pick its pictures on the form`,
+        `saw **${file.filename}**, wanna put this on the module store? the form takes the pictures`,
       ]);
-      await sendPrompt(
-        env,
-        thread.id,
-        message.id,
-        text,
-        [{ style: Secondary, label: "Got it", custom_id: `prompt:dismiss:${thread.id}:${message.id}` }],
-      );
+      await sendPrompt(env, thread.id, message.id, text, [
+        { style: Success, label: "Publish", custom_id: `prompt:publish:${thread.id}:${message.id}` },
+        { style: Secondary, label: "Nah", custom_id: `prompt:dismiss:${thread.id}:${message.id}` },
+      ]);
       return true;
     }
 
@@ -215,16 +215,14 @@ export async function promptForMessage(env: Env, thread: Thread, message: Messag
     }
     if (message.id !== thread.id) return false;
     const text = pick([
-      "saw the link, drop a banner picture here and I'll pop up the Publish buttons (or run `/publishlink`)",
-      "got your link! add a banner pic here to publish it to the store",
+      "saw the link, wanna publish it? you'll pick its pictures on the form",
+      "got your link! want to put it on the store? the form takes the pictures",
     ]);
-    await sendPrompt(
-      env,
-      thread.id,
-      message.id,
-      text,
-      [{ style: Secondary, label: "Got it", custom_id: `prompt:dismiss:${thread.id}:${message.id}` }],
-    );
+    await sendPrompt(env, thread.id, message.id, text, [
+      { style: Success, label: "Publish Link", custom_id: `prompt:publishlink:${thread.id}:${message.id}` },
+      { style: Primary, label: "Publish Web", custom_id: `prompt:publishweb:${thread.id}:${message.id}` },
+      { style: Secondary, label: "Nah", custom_id: `prompt:dismiss:${thread.id}:${message.id}` },
+    ]);
     return true;
   }
 
@@ -328,7 +326,8 @@ export async function handlePromptComponent(event: Interaction, env: Env): Promi
     return { text: "That button is no longer valid." };
   }
 
-  if (outcome.done) await removePrompt();
+  // the private answer now holds the form, so the prompt has done its job
+  if (outcome.done || outcome.components) await removePrompt();
   return outcome;
 }
 

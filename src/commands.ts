@@ -1,8 +1,8 @@
-// the module commands: /publish, /publishlink, /publishweb and /modulepack put a post in the store, /update swaps its zip, /unpublish removes it, /preview, /banner and /icon set its store page's pictures and /description its words
+// the module commands: /publish, /publishlink, /publishweb, /modulepack, /update and /edit hand the maker a form on mochy.fun that finishes the job, /unpublish removes a post and the chart commands sort the store
 
-import { attachmentsOf, bot, botWrite, looksHidden, textOf, type Attachment, type Message, type Thread } from "./discord.ts";
+import { attachmentsOf, bot, looksHidden, textOf, type Attachment, type Message, type Thread } from "./discord.ts";
 import { forumsOf, type Env } from "./env.ts";
-import { buildIndex, isZip, loadIndex, MaxZipBytes, pickZip, refreshPost, removePost, type FeedModule } from "./feed.ts";
+import { buildIndex, isZip, loadIndex, MaxZipBytes, peekZip, removePost } from "./feed.ts";
 import { cleanTitle, postIdFrom } from "./posts.ts";
 import {
   ChartSize,
@@ -17,7 +17,7 @@ import {
   type CollectionKey,
 } from "./chart.ts";
 import { flushDownloads, loadDownloadCounts } from "./downloads.ts";
-import { deleteListing, dropPictures, isImage, loadListing, MaxDescription, MaxPictureBytes, MaxPreviews, picturesOf, savePicture, saveListing, type Install, type Listing, type PackItem } from "./listing.ts";
+import { deleteListing, dropPictures, isImage, loadListing, MaxDescription, MaxPictureBytes, picturesOf, type Install, type Listing, type PackItem } from "./listing.ts";
 import { putBlob } from "./store.ts";
 import { isStaff, mayChangePost } from "./permissions.ts";
 import { downloadModuleZip } from "./zip.ts";
@@ -26,16 +26,15 @@ import { prefixCommand } from "./prefix.ts";
 import { lockCommand, unlockCommand } from "./lock.ts";
 import { banCommand, muteCommand, warnCommand, warningsCommand } from "./moderation.ts";
 import { revokeBanCommand, revokeMuteCommand, revokeWarnCommand } from "./revoke.ts";
-import { publishedCard, updatedCard } from "./announce.ts";
-import { descriptionCommand } from "./description.ts";
 import { embedCommand } from "./embed.ts";
+import { offerForm } from "./submissions.ts";
+import { dropFavourites } from "./favourites.ts";
 
 // a pack reads every archive in one go, so it stays small enough to finish well inside a worker's limits
 const MaxPackItems = 10;
 
 const NotAModule = "That file isn't a module I can read. A .zip needs a manifest.json, a .mochypck needs a valid pack header, and it has to be under 40 MB.";
 const NotPublished = "This post isn't in the store yet. Run /publish on it first.";
-const NoPictures = "That message has no pictures.";
 
 export interface Interaction {
   type: number;
@@ -94,10 +93,7 @@ export const Commands: Record<string, (event: Interaction, env: Env) => Promise<
   publishweb: (event, env) => withTarget(event, env, (target) => publishLinked(target, env, "web", option(event, "module"))),
   modulepack: (event, env) => withTarget(event, env, (target) => modulePack(target, env, option(event, "module"))),
   update: (event, env) => withTarget(event, env, update),
-  preview: (event, env) => withTarget(event, env, (target) => preview(target, env, boolOption(event, "addimage"))),
-  banner: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "banner")),
-  icon: (event, env) => withTarget(event, env, (target) => onePicture(target, env, "icon")),
-  description: descriptionCommand,
+  edit,
   unpublish,
   setchart: setChart,
   chart: chartCommand,
@@ -119,10 +115,6 @@ function option(event: Interaction, name: string): string {
   return String(event.data?.options?.find((o) => o.name === name)?.value ?? "").trim();
 }
 
-function boolOption(event: Interaction, name: string): boolean {
-  const value = event.data?.options?.find((o) => o.name === name)?.value;
-  return value === true || value === "true";
-}
 
 async function withTarget(event: Interaction, env: Env, run: Run): Promise<Outcome> {
   const target = await findTarget(event, env);
@@ -165,70 +157,60 @@ async function publish({ thread, message, userId }: Target, env: Env, sourceInpu
       if (looksHidden(sourceMessage)) return { text: "I can't see what's in messages right now. Turn on Message Content Intent for the bot in the Developer Portal (Bot page), then try again." };
       const msgAttachments = attachmentsOf(message);
       const srcAttachments = attachmentsOf(sourceMessage);
-      const banner = msgAttachments.find(isImage) ?? srcAttachments.find(isImage);
-      if (!banner) return { text: "To publish, at least one of the messages needs a picture for the store banner." };
-      if (tooBig(banner)) return { text: tooBigText(banner) };
-      if (srcAttachments.some(isZip)) {
-        return publishZip(thread, message, sourceMessage, banner, userId, env);
-      }
+      // a picture in either message is offered as the banner on the form, where it can be swapped
+      const banner = msgAttachments.find(isImage) ?? srcAttachments.find(isImage) ?? null;
+      if (banner && tooBig(banner)) return { text: tooBigText(banner) };
+      if (srcAttachments.some(isZip)) return publishZip(thread, message, sourceMessage, banner, userId, env);
       const srcLink = firstLink(textOf(sourceMessage));
-      if (srcLink) {
-        return publishWithLink(thread, message, banner, srcLink, userId, env, "link");
-      }
+      if (srcLink) return publishWithLink(thread, message, banner, srcLink, userId, env, "link");
       // also accept swapped order where the first message holds the zip/link and the second holds the banner
-      if (msgAttachments.some(isZip)) {
-        return publishZip(thread, message, message, banner, userId, env);
-      }
+      if (msgAttachments.some(isZip)) return publishZip(thread, message, message, banner, userId, env);
       const msgLink = firstLink(textOf(message));
-      if (msgLink) {
-        return publishWithLink(thread, message, banner, msgLink, userId, env, "link");
-      }
+      if (msgLink) return publishWithLink(thread, message, banner, msgLink, userId, env, "link");
       return { text: `I couldn't find a .zip, .mochypck, or module link on that second message (${describeMessage(sourceMessage)}).` };
     }
     const link = firstLink(source);
     if (link) {
       const host = new URL(link).hostname.toLowerCase();
       if (host === "cdn.discordapp.com" || host === "media.discordapp.net") {
-        return { text: "Discord file links expire after a day — pass the message's link or id instead so the store can always fetch a fresh copy." };
+        return { text: "Discord file links expire after a day. Pass the message's link or id instead so the store can always fetch a fresh copy." };
       }
-      const banner = attachmentsOf(message).find(isImage);
-      if (!banner) return { text: "To publish, point me at a message with at least one picture for the store banner." };
-      if (tooBig(banner)) return { text: tooBigText(banner) };
+      const banner = attachmentsOf(message).find(isImage) ?? null;
+      if (banner && tooBig(banner)) return { text: tooBigText(banner) };
       return publishWithLink(thread, message, banner, link, userId, env, "link");
     }
     return { text: "Give me a message link/id with the .zip or .mochypck, or a https:// module link (GitHub and the like)." };
   }
   const msgAttachments = attachmentsOf(message);
-  const pictures = msgAttachments.filter(isImage);
-  if (!msgAttachments.some(isZip) || !pictures.length) {
-    return { text: "To publish, point me at a message with the module's .zip or .mochypck and at least one picture of it. The first picture becomes the store banner." };
+  if (!msgAttachments.some(isZip)) {
+    return { text: "To publish, point me at a message with the module's .zip or .mochypck. You'll pick its pictures on the form." };
   }
-  if (tooBig(pictures[0])) return { text: tooBigText(pictures[0]) };
-  return publishZip(thread, message, message, pictures[0], userId, env);
+  const banner = msgAttachments.find(isImage) ?? null;
+  if (banner && tooBig(banner)) return { text: tooBigText(banner) };
+  return publishZip(thread, message, message, banner, userId, env);
 }
 
-async function publishZip(thread: Thread, infoMessage: Message, zipMessage: Message, banner: Attachment, userId: string, env: Env): Promise<Outcome> {
-  const read = await pickZip(env, thread, zipMessage);
+// the zip is read now to check it's a module, but the post only switches to it once the form is sent
+async function publishZip(thread: Thread, infoMessage: Message, zipMessage: Message, banner: Attachment | null, userId: string, env: Env): Promise<Outcome> {
+  const read = await peekZip(env, thread, zipMessage);
   if (!read) return { text: NotAModule };
   const old = await loadListing(env, thread.id);
-  const listing: Listing = {
+  const base: Listing = {
     install: "zip",
     link: null,
     author: null,
     publisher: userId,
     description: infoMessage.content.trim().slice(0, MaxDescription) || zipMessage.content.trim().slice(0, MaxDescription) || old?.description || "",
-    banner: await savePicture(env, thread.id, banner),
+    banner: old?.banner ?? null,
     previews: old?.previews ?? [],
     icon: old?.icon ?? null,
     publishedAt: old?.publishedAt ?? Date.now(),
+    ai: old?.ai,
   };
-  await changeListing(env, thread.id, old, listing);
-  const module = await refreshPost(env, thread, read);
-  const name = nameOf(module, thread);
-  return { text: `Published **${name}**${read.version ? ` ${read.version}` : ""}.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
+  return offerForm(env, { kind: "publish", postId: thread.id, userId, base, read, version: read.version, oldVersion: null, postPicture: banner });
 }
 
-// a module published with a link and a picture (on one message, or split across two); the store adds it from the link, or opens the page for a web one
+// a module published with a link (and maybe a picture, on one message or split across two); the store adds it from the link, or opens the page for a web one
 async function publishLinked({ thread, message, userId }: Target, env: Env, install: Install, extraInput = ""): Promise<Outcome> {
   let other: Message | null = null;
   if (extraInput.trim()) {
@@ -239,36 +221,34 @@ async function publishLinked({ thread, message, userId }: Target, env: Env, inst
     if (looksHidden(other)) return { text: "I can't see what's in messages right now. Turn on Message Content Intent for the bot in the Developer Portal (Bot page), then try again." };
   }
   const link = firstLink(textOf(message)) ?? (other ? firstLink(textOf(other)) : null);
-  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined);
-  if (!link || !banner) {
+  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined) ?? null;
+  if (!link) {
     const what = install === "link" ? "the module's link (a GitHub project or a module's address)" : "the web page's link";
-    return { text: `To publish this way, point me at a message with ${what} and at least one picture. The first picture becomes the store banner.` };
+    return { text: `To publish this way, point me at a message with ${what}. You'll pick its pictures on the form.` };
   }
-  if (tooBig(banner)) return { text: tooBigText(banner) };
+  if (banner && tooBig(banner)) return { text: tooBigText(banner) };
   const infoMessage = message.content.trim() ? message : other ?? message;
   return publishWithLink(thread, infoMessage, banner, link, userId, env, install);
 }
 
-async function publishWithLink(thread: Thread, message: Message, banner: Attachment, link: string, userId: string, env: Env, install: Install): Promise<Outcome> {
+async function publishWithLink(thread: Thread, message: Message, banner: Attachment | null, link: string, userId: string, env: Env, install: Install): Promise<Outcome> {
   const old = await loadListing(env, thread.id);
   const words = message.content.replace(`<${link}>`, "").replace(link, "").replace(/ {2,}/g, " ").trim();
-  const listing: Listing = {
+  const base: Listing = {
     install,
     link,
     author: message.author.global_name ?? message.author.username,
     publisher: userId,
     description: words.slice(0, MaxDescription) || old?.description || "",
-    banner: await savePicture(env, thread.id, banner),
+    banner: old?.banner ?? null,
     previews: old?.previews ?? [],
     icon: old?.icon ?? null,
     publishedAt: old?.publishedAt ?? Date.now(),
     updatedAt: Date.now(),
+    ai: old?.ai,
+    version: old?.version ?? null,
   };
-  await changeListing(env, thread.id, old, listing);
-  const module = await refreshPost(env, thread);
-  const name = nameOf(module, thread);
-  const how = install === "link" ? "added from its link" : "a web page";
-  return { text: `Published **${name}**, ${how}.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
+  return offerForm(env, { kind: "publish", postId: thread.id, userId, base, read: null, version: old?.version ?? null, oldVersion: null, postPicture: banner });
 }
 
 // the first web address in a message, including bare github.com links, without brackets or trailing punctuation
@@ -296,7 +276,7 @@ function describeMessage(message: Message): string {
   return parts.join(", ");
 }
 
-async function update({ thread, message }: Target, env: Env): Promise<Outcome> {
+async function update({ thread, message, userId }: Target, env: Env): Promise<Outcome> {
   const old = await loadListing(env, thread.id);
   if (!old) return { text: NotPublished };
   if (old.install === "link" || old.install === "web") {
@@ -305,63 +285,28 @@ async function update({ thread, message }: Target, env: Env): Promise<Outcome> {
   if (old.install === "pack") return { text: "This one is a pack. Run /modulepack again with its new files and links." };
   const files = attachmentsOf(message);
   if (!files.some(isZip)) return { text: "I couldn't find a .zip or .mochypck on that message." };
-  const picture = files.find(isImage);
+  const picture = files.find(isImage) ?? null;
   if (picture && tooBig(picture)) return { text: tooBigText(picture) };
   const oldVersion = (await loadIndex(env))?.modules.find((m) => m.id === thread.id)?.version ?? null;
-  const read = await pickZip(env, thread, message);
+  const read = await peekZip(env, thread, message);
   if (!read) return { text: NotAModule };
-  // a picture next to the new zip becomes the banner
-  const listing = picture ? { ...old, banner: await savePicture(env, thread.id, picture) } : old;
-  if (picture) await changeListing(env, thread.id, old, listing);
-  const module = await refreshPost(env, thread, read);
-  const name = nameOf(module, thread);
-  return { text: `Updated **${name}**${read.version ? ` to ${read.version}` : ""}.`, embed: updatedCard(env, thread.id, name, module, listing, oldVersion), done: true };
+  return offerForm(env, { kind: "update", postId: thread.id, userId, base: old, read, version: read.version, oldVersion, postPicture: picture });
 }
 
-async function preview({ thread, message }: Target, env: Env, addImage = false): Promise<Outcome> {
+// a published post's words, pictures, previews and ai answer, changed on the form
+async function edit(event: Interaction, env: Env): Promise<Outcome> {
+  const userId = event.member?.user.id;
+  const postId = postIdFrom(option(event, "post"), event.channel_id);
+  if (!userId || !postId) return { text: "Run this inside a module post, or pass the post's link or id." };
+  const thread = await bot<Thread>(env, `/channels/${postId}`).catch(() => null);
+  if (!thread || !forumsOf(env).some((f) => f.id === thread.parent_id)) return { text: "That isn't a module post." };
+  if (!mayChangePost(event.member, thread.owner_id)) return { text: "Only the person who made this post can change it." };
   const old = await loadListing(env, thread.id);
   if (!old) return { text: NotPublished };
-  const allPictures = attachmentsOf(message).filter(isImage);
-  if (!allPictures.length) return { text: NoPictures };
-  if (addImage) {
-    const room = MaxPreviews - old.previews.length;
-    if (room <= 0) return { text: `**${cleanTitle(thread.name)}** already has the maximum of ${MaxPreviews} previews.` };
-    const existingIds = new Set(old.previews.map((p) => p.id));
-    const pictures = allPictures.filter((p) => !existingIds.has(p.id)).slice(0, room);
-    if (!pictures.length) return { text: "Those pictures are already in the previews." };
-    const big = pictures.find(tooBig);
-    if (big) return { text: tooBigText(big) };
-    const added = [];
-    for (const picture of pictures) added.push(await savePicture(env, thread.id, picture));
-    const previews = [...old.previews, ...added];
-    await changeListing(env, thread.id, old, { ...old, previews });
-    const module = await refreshPost(env, thread);
-    const label = added.length === 1 ? "1 preview" : `${added.length} previews`;
-    return { text: `Added ${label} to **${nameOf(module, thread)}** (${previews.length} total).`, done: true };
-  }
-  const pictures = allPictures.slice(0, MaxPreviews);
-  const big = pictures.find(tooBig);
-  if (big) return { text: tooBigText(big) };
-  const previews = [];
-  for (const picture of pictures) previews.push(await savePicture(env, thread.id, picture));
-  await changeListing(env, thread.id, old, { ...old, previews });
-  const module = await refreshPost(env, thread);
-  const count = previews.length === 1 ? "a new preview" : `${previews.length} new previews`;
-  return { text: `**${nameOf(module, thread)}** has ${count}.`, done: true };
+  const version = (await loadIndex(env))?.modules.find((m) => m.id === thread.id)?.version ?? old.version ?? null;
+  return offerForm(env, { kind: "edit", postId: thread.id, userId, base: old, read: null, version, oldVersion: null, postPicture: null });
 }
 
-async function onePicture({ thread, message }: Target, env: Env, part: "banner" | "icon"): Promise<Outcome> {
-  const old = await loadListing(env, thread.id);
-  if (!old) return { text: NotPublished };
-  const picture = message.attachments.find(isImage);
-  if (!picture) return { text: NoPictures };
-  if (tooBig(picture)) return { text: tooBigText(picture) };
-  await changeListing(env, thread.id, old, { ...old, [part]: await savePicture(env, thread.id, picture) });
-  const module = await refreshPost(env, thread);
-  return { text: `New ${part} for **${nameOf(module, thread)}**.`, done: true };
-}
-
-// takes a post off the store, clears its stored pictures, and vacates any chart spot it held
 async function unpublish(event: Interaction, env: Env): Promise<Outcome> {
   const userId = event.member?.user.id;
   const input = option(event, "post");
@@ -376,6 +321,7 @@ async function unpublish(event: Interaction, env: Env): Promise<Outcome> {
   await dropPictures(env, thread.id, picturesOf(old), []);
   await removePost(env, thread.id);
   await removeFromAllCharts(env, thread.id);
+  await dropFavourites(env, thread.id);
   return { text: `Unpublished **${cleanTitle(thread.name)}**. It's off the store now.`, done: true };
 }
 
@@ -529,11 +475,6 @@ async function syncFlairsNow(env: Env): Promise<Outcome> {
 }
 
 // saves the store page and clears out the pictures the change replaced
-async function changeListing(env: Env, postId: string, old: Listing | null, listing: Listing): Promise<void> {
-  await saveListing(env, postId, listing);
-  if (old) await dropPictures(env, postId, picturesOf(old), picturesOf(listing));
-}
-
 // several modules in one post: every .zip/.mochypck and link in the message, and a picture for the banner; each is added on its own from the pack's page
 async function modulePack({ thread, message, userId }: Target, env: Env, extraInput = ""): Promise<Outcome> {
   let other: Message | null = null;
@@ -548,11 +489,11 @@ async function modulePack({ thread, message, userId }: Target, env: Env, extraIn
   const sourceMessage = other && countItems(other) > countItems(message) ? other : message;
   const zips = attachmentsOf(sourceMessage).filter(isZip).slice(0, MaxPackItems);
   const links = linksIn(textOf(sourceMessage)).slice(0, MaxPackItems - zips.length);
-  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined);
-  if (zips.length + links.length < 2 || !banner) {
-    return { text: "A pack needs a message with at least two modules, as .zip / .mochypck files or links (GitHub and the like), and a picture for its banner." };
+  const banner = attachmentsOf(message).find(isImage) ?? (other ? attachmentsOf(other).find(isImage) : undefined) ?? null;
+  if (zips.length + links.length < 2) {
+    return { text: "A pack needs a message with at least two modules, as .zip / .mochypck files or links (GitHub and the like). You'll pick its pictures on the form." };
   }
-  if (tooBig(banner)) return { text: tooBigText(banner) };
+  if (banner && tooBig(banner)) return { text: tooBigText(banner) };
   const big = zips.find((zip) => zip.size > MaxZipBytes);
   if (big) return { text: `${big.filename} is over 40 MB, too big for the store.` };
   const items: PackItem[] = [];
@@ -567,23 +508,21 @@ async function modulePack({ thread, message, userId }: Target, env: Env, extraIn
   const old = await loadListing(env, thread.id);
   const descSource = message.content.trim() ? message : sourceMessage;
   const words = links.reduce((text, link) => text.replace(link.written, ""), descSource.content).replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-  const listing: Listing = {
+  const base: Listing = {
     install: "pack",
     link: null,
     pack: items,
     author: descSource.author.global_name ?? descSource.author.username,
     publisher: userId,
     description: words.slice(0, MaxDescription) || old?.description || "",
-    banner: await savePicture(env, thread.id, banner),
+    banner: old?.banner ?? null,
     previews: old?.previews ?? [],
     icon: old?.icon ?? null,
     publishedAt: old?.publishedAt ?? Date.now(),
     updatedAt: Date.now(),
+    ai: old?.ai,
   };
-  await changeListing(env, thread.id, old, listing);
-  const module = await refreshPost(env, thread);
-  const name = nameOf(module, thread);
-  return { text: `Published **${name}**, a pack of ${items.length} modules.`, embed: publishedCard(env, thread.id, name, module, listing, userId), done: true, note: await giveRole(env, thread.owner_id) };
+  return offerForm(env, { kind: "publish", postId: thread.id, userId, base, read: null, version: null, oldVersion: null, postPicture: banner });
 }
 
 // reads one of a pack's archives (.zip or .mochypck) for its name, id, version and icon; null when it isn't a module
@@ -634,20 +573,6 @@ function nameOfLink(url: string): string {
   return host === "github.com" && parts.length >= 2 ? parts[1] : host;
 }
 
-// publishing earns the post's maker a role; a missing permission only costs the role, never the publish
-async function giveRole(env: Env, userId: string): Promise<string | undefined> {
-  try {
-    await botWrite(env, "PUT", `/guilds/${env.GUILD_ID}/members/${userId}/roles/${env.PUBLISHER_ROLE}`);
-    return undefined;
-  } catch (e) {
-    console.log(`couldn't give the publisher role: ${(e as Error).message}`);
-    return "Published, but I couldn't hand out the publisher role. The bot needs Manage Roles, with its own role above that one.";
-  }
-}
-
-function nameOf(module: FeedModule | null, thread: Thread): string {
-  return module?.name ?? cleanTitle(thread.name);
-}
 
 function tooBig(picture: Attachment): boolean {
   return picture.size > MaxPictureBytes;

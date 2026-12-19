@@ -4,7 +4,6 @@ import { autoReplyChoices } from "./autoreply.ts";
 import { commandNamed, helpText } from "./catalog.ts";
 import { disgrace, purge } from "./disgrace.ts";
 import { Commands, type Interaction, type Outcome } from "./commands.ts";
-import { descriptionBox, descriptionFromBox, isDescriptionBox, wantsBox } from "./description.ts";
 import { botWrite, deleteReply, editReply, followUp } from "./discord.ts";
 import { embedBox, embedFromBox, isEmbedBox, wantsEmbedBox } from "./embed.ts";
 import type { Context, Env } from "./env.ts";
@@ -62,14 +61,6 @@ export async function interaction(request: Request, env: Env, ctx: Context): Pro
     return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
   }
   // a box has to be the very first answer, so it can't say "thinking" before it
-  if (event.type === Command && event.data?.name === "description" && wantsBox(event)) {
-    const box = await descriptionBox(event, env).catch(() => "Something went wrong reading this post. Try again in a minute.");
-    return reply(typeof box === "string" ? { type: Answer, data: { content: box, flags: OnlyYou } } : { type: OpenBox, data: box });
-  }
-  if (event.type === BoxSent && isDescriptionBox(event)) {
-    ctx.waitUntil(answer(event, env, descriptionFromBox));
-    return reply({ type: ThinkingAnswer, data: { flags: OnlyYou } });
-  }
   if (event.type === Command && event.data?.name === "embed" && wantsEmbedBox(event)) {
     const box = await embedBox(event, env).catch(() => "Something went wrong. Try again in a minute.");
     return reply(typeof box === "string" ? { type: Answer, data: { content: box, flags: OnlyYou } } : { type: OpenBox, data: box });

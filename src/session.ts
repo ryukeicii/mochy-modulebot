@@ -104,3 +104,26 @@ async function recheck(env: Env, session: Session, force: boolean): Promise<Sess
   if (member.status === 404 || member.status === 403) return { ...current, member: false, roles: [], checked: Date.now() };
   return current;
 }
+
+// stateless hmac-signed oauth state so /callback only accepts sign-ins this worker started, with zero kv writes
+const LoginStateTtlSeconds = 600;
+export const StatePattern = /^[A-Za-z0-9_-]{16,128}$/;
+
+export async function signOAuthState(env: Env, state: string, time: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.STORE_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`oauth\n${time}\n${state}`));
+  const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${state}.${time}.${hex}`;
+}
+
+export async function verifyOAuthState(env: Env, raw: string): Promise<string | null> {
+  const parts = raw.split(".");
+  if (parts.length !== 3 || !env.STORE_KEY) return null;
+  const [state, timeStr, sigHex] = parts;
+  if (!StatePattern.test(state) || !/^\d+$/.test(timeStr) || !/^[0-9a-f]{64}$/i.test(sigHex)) return null;
+  if (Math.abs(Date.now() / 1000 - Number(timeStr)) > LoginStateTtlSeconds) return null;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.STORE_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const given = new Uint8Array(sigHex.match(/../g)!.map((pair) => parseInt(pair, 16)));
+  const ok = await crypto.subtle.verify("HMAC", key, given, new TextEncoder().encode(`oauth\n${timeStr}\n${state}`));
+  return ok ? state : null;
+}

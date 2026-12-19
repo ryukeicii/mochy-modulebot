@@ -4,8 +4,8 @@ import { archivedThreads, attachmentsOf, bot, looksHidden, type Message, type Th
 import { forumsOf, type Env, type Forum } from "./env.ts";
 import { loadListing, type Listing } from "./listing.ts";
 import type { GuildFacts, Overwrite } from "./permissions.ts";
-import { categoryOf, cleanTitle, isPaid, kindOf, manifestFlairs, manifestSubcategory, subcategoryOf, summary, text, type Kind } from "./posts.ts";
-import { deleteBlob, deleteKey, getJson, listJsonByPrefix, putBlob, putJson } from "./store.ts";
+import { categoryOf, cleanTitle, isAiTag, isPaid, kindOf, manifestFlairs, manifestSubcategory, subcategoryOf, summary, text, type Kind } from "./posts.ts";
+import { deleteBlob, deleteKey, getBlob, getJson, listJsonByPrefix, putBlob, putJson } from "./store.ts";
 import { downloadModuleZip } from "./zip.ts";
 
 // matches the app's 40 MB module download cap; bigger archives are skipped rather than read on every run
@@ -75,7 +75,7 @@ export async function buildIndex(env: Env): Promise<FeedIndex> {
     const channel = await bot<Channel>(env, `/channels/${forum.id}`);
     forums[forum.id] = { paid: forum.paid, overwrites: channel.permission_overwrites ?? [] };
     const tagNames = tagsOf(channel);
-    for (const name of tagNames.values()) categories.add(name);
+    for (const name of tagNames.values()) if (!isAiTag(name)) categories.add(name);
     const threads = [...active.threads.filter((t) => t.parent_id === forum.id), ...(await archivedThreads(env, forum.id))];
     for (const thread of threads) {
       // a post stays out of the store until its maker runs /publish
@@ -107,6 +107,32 @@ export async function buildIndex(env: Env): Promise<FeedIndex> {
   return same ? latest : index;
 }
 
+// reads the zip on a message without making it the post's zip yet, its icon parked to the side, so a form can finish it later without reading it again; null when it isn't a module
+export async function peekZip(env: Env, thread: Thread, message: Message): Promise<PostRead | null> {
+  const starter = await bot<Message>(env, `/channels/${thread.id}/messages/${thread.id}`).catch(() => null);
+  return readZip(env, thread, message, starter, parkedIcon(thread.id, message.id));
+}
+
+// makes a zip read by peekZip the post's zip: its parked icon moves into place and the pick is saved
+export async function adoptZip(env: Env, thread: Thread, read: PostRead): Promise<PostRead> {
+  const message = read.zip?.message ?? "";
+  const icon = await getBlob(env, parkedIcon(thread.id, message));
+  if (icon) await putBlob(env, `icon:${thread.id}`, icon.bytes, icon.type);
+  else await deleteBlob(env, `icon:${thread.id}`);
+  await dropParkedIcon(env, thread.id, message);
+  const pick: Pick = { message, at: snowflakeNow() };
+  await putJson(env, `pick:${thread.id}`, pick);
+  return { ...read, lastMessageId: thread.last_message_id };
+}
+
+export async function dropParkedIcon(env: Env, postId: string, messageId: string): Promise<void> {
+  await deleteBlob(env, parkedIcon(postId, messageId));
+}
+
+function parkedIcon(postId: string, messageId: string): string {
+  return `icon:parked-${postId}-${messageId}`;
+}
+
 // reads the zip on the message someone picked with a command and makes it the post's zip from now on; null when it isn't a module, and nothing changes
 export async function pickZip(env: Env, thread: Thread, message: Message): Promise<PostRead | null> {
   const starter = await bot<Message>(env, `/channels/${thread.id}/messages/${thread.id}`).catch(() => null);
@@ -134,7 +160,7 @@ export async function refreshPost(env: Env, thread: Thread, read?: PostRead): Pr
   const module = toModule(env, forum, tagNames, thread, postRead, listing);
   index.modules = [...index.modules.filter((m) => m.id !== thread.id), module].sort(newestFirst);
   // keep the store's category chips in step with discord's current forum flairs straight away
-  const forumTags = [...tagNames.values()];
+  const forumTags = [...tagNames.values()].filter((name) => !isAiTag(name));
   if (forumsOf(env).length <= 1) {
     index.categories = forumTags;
   } else {
@@ -203,7 +229,7 @@ function linkedRead(thread: Thread, listing: Listing): PostRead {
     id: thread.id,
     manifestName: null,
     moduleId: null,
-    version: null,
+    version: listing.version ?? null,
     author: listing.author ?? null,
     description: "",
     hints: {},
@@ -251,14 +277,14 @@ async function readPost(env: Env, thread: Thread, known?: PostRead): Promise<Pos
 }
 
 // downloads a message's .zip or .mochypck and reads its manifest and icon
-async function readZip(env: Env, thread: Thread, zipMessage: Message, starter: Message | null): Promise<PostRead | null> {
+async function readZip(env: Env, thread: Thread, zipMessage: Message, starter: Message | null, iconKey = `icon:${thread.id}`): Promise<PostRead | null> {
   const attachment = attachmentsOf(zipMessage).find(isZip);
   if (!attachment || attachment.size > MaxZipBytes) return null;
   const zip = await downloadModuleZip(attachment.url, attachment.filename);
   if (!zip) return null;
   const m = zip.manifest;
-  if (zip.icon) await putBlob(env, `icon:${thread.id}`, zip.icon.bytes, zip.icon.type);
-  else await deleteBlob(env, `icon:${thread.id}`);
+  if (zip.icon) await putBlob(env, iconKey, zip.icon.bytes, zip.icon.type);
+  else await deleteBlob(env, iconKey);
   return {
     id: thread.id,
     manifestName: text(m.name, 80),

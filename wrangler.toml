@@ -6,7 +6,9 @@ compatibility_date = "2026-11-01"
 workers_dev = true
 
 routes = [
-  { pattern = "feed.mochy.fun", custom_domain = true }
+  { pattern = "feed.mochy.fun", custom_domain = true },
+  # the module form lives on the site's own address, so its sign-in cookie stays on mochy.fun
+  { pattern = "mochy.fun/modulesubmissions*", zone_name = "mochy.fun" }
 ]
 
 # reads the forums every 10 minutes
@@ -45,6 +47,10 @@ new_sqlite_classes = ["Talker"]
 [vars]
 # the discord application's client id (Developer Portal, OAuth2)
 CLIENT_ID = "1573464144278200340"
+# discord sends every sign-in back to this address's /callback, the one registered for the app's sign-in, the module form's included
+LOGIN_ORIGIN = "https://mochy-module-feed.mochyy.workers.dev"
+# where the module form lives
+FORM_ORIGIN = "https://mochy.fun"
 # what discord signs slash commands with (Developer Portal, General Information, Public Key); npm run register checks it
 PUBLIC_KEY = "dd61f8853856edd01f71e742ea1c9b23fc7bcf8762a3ba2144ba0056fee2e09d"
 # mochy's bar

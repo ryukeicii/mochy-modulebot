@@ -9,10 +9,15 @@ import { liftEndedLocks } from "./lock.ts";
 import { liftEndedBans } from "./moderation.ts";
 import type { Picture } from "./listing.ts";
 import { loadChart, loadCollections, resolveCollections } from "./chart.ts";
-import { allowDownloadPing, flushDownloads, loadDownloadCounts, recordDownload } from "./downloads.ts";
+import { allowDownloadPing, flushDownloads, loadDownloadCounts, loadWeeklyCounts, pruneDailyDownloads, recordDownload, type Week } from "./downloads.ts";
+import { allowFavouriteChange, favouriteCounts, favouritesOf, setFavourite } from "./favourites.ts";
 import { signedByOfficialBuild } from "./official.ts";
+import { finishWebSignIn, isWebState, submissionRoutes, sweepSubmissions } from "./submissions.ts";
+import { redeem, TokenSeconds, tokenFor } from "./signinTokens.ts";
+import { tokenPage } from "./submissionPage.ts";
 import { canView } from "./permissions.ts";
-import { forget, fromTokens, load, newSessionId, save, type Session } from "./session.ts";
+import { aiOf, moreAi } from "./posts.ts";
+import { forget, fromTokens, load, newSessionId, save, signOAuthState, StatePattern, verifyOAuthState, type Session } from "./session.ts";
 import { assetsMigrated, getBlob, getText, migrateBlobsToR2, pruneExpired, putText } from "./store.ts";
 import { loadZipCopies, storedZip, syncZipCopies, zipCopiesOn, zipUrl, type ZipCopies } from "./zips.ts";
 
@@ -38,12 +43,24 @@ export default {
         return await login(url, env);
       }
       if (request.method === "GET" && url.pathname === "/callback") return await callback(url, env);
+      if (request.method === "GET" && url.pathname === "/socials/signed-in") return socialsSignedIn(url);
       if (request.method === "GET" && url.pathname.startsWith("/icons/")) return await icon(url.pathname.slice(7), request, env, ctx);
       if (request.method === "GET" && url.pathname.startsWith("/pictures/")) return await picture(url.pathname.slice(10), request, env, ctx);
+      // the module form on mochy.fun signs people in on its own, through discord in the browser
+      const form = await submissionRoutes(request, env, url);
+      if (form) return form;
       // check the official build signature before touching d1 or discord, so unsigned traffic can't trigger session lookups or token refreshes
       const bearer = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim() ?? "";
       const signature = [request.headers.get("X-Mochy-Time"), request.headers.get("X-Mochy-Sign")] as const;
       if (!(await signedByOfficialBuild(env, signature[0], signature[1], request.method, url.pathname, bearer))) return unofficial();
+      // a token pasted in the app, for a phone that didn't open mochy from the sign-in page
+      if (request.method === "POST" && url.pathname === "/redeem") {
+        const typed = String(((await request.json().catch(() => ({}))) as { token?: unknown }).token ?? "");
+        const got = await redeem(env, typed, request.headers.get("CF-Connecting-IP") ?? "someone");
+        if (got === "slow_down") return json({ error: "slow_down" }, 429);
+        if (!got) return json({ error: "bad_token" }, 400);
+        return json({ session: got.session });
+      }
       const signedIn = await load(env, request);
       if (request.method === "POST" && url.pathname === "/signout") {
         if (signedIn) await forget(env, signedIn.id);
@@ -63,14 +80,17 @@ export default {
           ? env.ASSETS_URL.replace(/\/+$/, "")
           : url.origin;
         countDirectDownloads(request.headers.get("X-Mochy-Added"), index, session, env, ctx);
-        const [savedChart, savedCollections, counts, copies] = await Promise.all([
+        const [savedChart, savedCollections, counts, copies, weekly, hearts, mine] = await Promise.all([
           loadChart(env),
           loadCollections(env),
           loadDownloadCounts(env),
           loadZipCopies(env),
+          loadWeeklyCounts(env),
+          favouriteCounts(env),
+          favouritesOf(env, session.userId),
         ]);
         const zipBase = zipCopiesOn(env) && env.ASSETS_URL ? env.ASSETS_URL.replace(/\/+$/, "") : null;
-        const modules = listFor(index, session, assetBase, counts, copies, zipBase);
+        const modules = listFor(index, session, assetBase, { counts, weekly, hearts, mine: new Set(mine) }, copies, zipBase);
         // only spots holding a module this person can see; the app keeps them in chart order
         const shown = new Set(modules.map((m) => m.id));
         const chart = savedChart.filter((id): id is string => !!id && shown.has(id));
@@ -81,8 +101,20 @@ export default {
           .filter((m) => m.downloads > 0)
           .sort((a, b) => b.downloads - a.downloads || (b.updated ?? 0) - (a.updated ?? 0))
           .map((m) => m.id);
-        return json({ updated: index.updated, me: me(session, env), chart, collections, popular, categories: index.categories ?? [], modules });
+        // this week's downloads, highest first; the app draws the arrow from last week's
+        const trending = modules
+          .filter((m) => m.weekly > 0)
+          .sort((a, b) => b.weekly - a.weekly || b.downloads - a.downloads)
+          .map((m) => m.id);
+        const favourited = modules
+          .filter((m) => m.favourites > 0)
+          .sort((a, b) => b.favourites - a.favourites || b.downloads - a.downloads)
+          .map((m) => m.id);
+        return json({ updated: index.updated, me: me(session, env), chart, collections, popular, trending, favourited, categories: index.categories ?? [], modules });
       }
+      if (request.method === "GET" && url.pathname === "/favourites") return json({ favourites: await favouritesOf(env, session.userId) });
+      const heart = url.pathname.match(/^\/favourites\/(\d+)$/);
+      if (heart && (request.method === "PUT" || request.method === "DELETE")) return await favourite(heart[1], request.method === "PUT", index, session, env);
       const zip = url.pathname.match(/^\/modules\/(\d+)\/zip$/);
       if (request.method === "GET" && zip) return await download(zip[1], index, session, env, ctx, url.searchParams.get("item"));
       const hit = url.pathname.match(/^\/modules\/(\d+)\/download$/);
@@ -100,6 +132,8 @@ export default {
     ctx.waitUntil(flushDownloads(env).catch((e) => console.log(`couldn't flush download counts: ${(e as Error).message}`)));
     ctx.waitUntil(keepOnline(env));
     ctx.waitUntil(pruneExpired(env).catch((e) => console.log(`couldn't prune expired entries: ${(e as Error).message}`)));
+    ctx.waitUntil(pruneDailyDownloads(env).catch((e) => console.log(`couldn't prune old daily downloads: ${(e as Error).message}`)));
+    ctx.waitUntil(sweepSubmissions(env).catch((e) => console.log(`couldn't sweep old module forms: ${(e as Error).message}`)));
     ctx.waitUntil(migrateBlobsToR2(env).catch((e) => console.log(`couldn't migrate blobs to r2: ${(e as Error).message}`)));
     ctx.waitUntil(syncZipCopies(env).catch((e) => console.log(`couldn't copy zips to r2: ${(e as Error).message}`)));
     // temp bans and timed locks end here, so they can be up to 10 minutes late
@@ -159,29 +193,6 @@ function me(session: Session, env: Env) {
   return { name: session.name, avatar: session.avatar, member: session.member, invite: env.INVITE_URL };
 }
 
-// stateless hmac-signed oauth state so /callback only accepts sign-ins that started at a signed /login, with zero kv writes
-const LoginStateTtlSeconds = 600;
-const StatePattern = /^[A-Za-z0-9_-]{16,128}$/;
-
-async function signOAuthState(env: Env, state: string, time: number): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.STORE_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`oauth\n${time}\n${state}`));
-  const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${state}.${time}.${hex}`;
-}
-
-async function verifyOAuthState(env: Env, raw: string): Promise<string | null> {
-  const parts = raw.split(".");
-  if (parts.length !== 3 || !env.STORE_KEY) return null;
-  const [state, timeStr, sigHex] = parts;
-  if (!StatePattern.test(state) || !/^\d+$/.test(timeStr) || !/^[0-9a-f]{64}$/i.test(sigHex)) return null;
-  if (Math.abs(Date.now() / 1000 - Number(timeStr)) > LoginStateTtlSeconds) return null;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.STORE_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-  const given = new Uint8Array(sigHex.match(/../g)!.map((pair) => parseInt(pair, 16)));
-  const ok = await crypto.subtle.verify("HMAC", key, given, new TextEncoder().encode(`oauth\n${timeStr}\n${state}`));
-  return ok ? state : null;
-}
-
 // the app's own state comes back with the session, so the app knows the sign-in it gets back is the one it started
 async function login(url: URL, env: Env): Promise<Response> {
   const state = url.searchParams.get("state") ?? "";
@@ -202,29 +213,42 @@ async function login(url: URL, env: Env): Promise<Response> {
 async function callback(url: URL, env: Env): Promise<Response> {
   const state = await verifyOAuthState(env, url.searchParams.get("state") ?? "");
   if (!state) return unofficial();
+  if (isWebState(state)) return finishWebSignIn(env, url, state);
   const code = url.searchParams.get("code");
   const back = new URL(env.APP_REDIRECT);
   back.searchParams.set("state", state);
   if (!code) {
     back.searchParams.set("error", url.searchParams.get("error") ?? "cancelled");
-    return backToApp(back);
+    return page(tokenPage(back.toString(), null, StoreWhere, 0));
   }
   const granted = await tokens(env, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/callback` });
   const id = newSessionId();
   await save(env, id, await fromTokens(env, granted));
   back.searchParams.set("session", id);
-  return backToApp(back);
+  const token = await tokenFor(env, id, state);
+  return page(tokenPage(back.toString(), token, StoreWhere, Date.now() + TokenSeconds * 1000));
 }
 
-// a page rather than a bare redirect: some browsers won't follow a redirect into an app on their own, so there's a button too
-function backToApp(target: URL): Response {
-  const link = target.toString().replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-  const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="0;url=${link}"><title>Back to Mochy</title>
-<body style="background:#000;color:#fff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0">
-<a href="${link}" style="color:#000;background:#fff;padding:14px 22px;border-radius:999px;text-decoration:none;font-weight:600">Back to Mochy</a>
-<script>location.replace(${JSON.stringify(target.toString())})</script></body>`;
-  return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+// where the token goes in the app, said on the page
+const StoreWhere = "the module store's Sign in, then Paste a token";
+const SocialsWhere = "Socials, Sign in with Discord, then Paste a token";
+
+// socials signs in on its own discord app, which sends the browser here; the code is useless without the secret the app kept, so it's safe to show
+function socialsSignedIn(url: URL): Response {
+  const code = url.searchParams.get("code") ?? "";
+  const state = url.searchParams.get("state") ?? "";
+  const back = new URL("mochy-socials://signed-in");
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(state)) back.searchParams.set("state", state);
+  if (!/^[A-Za-z0-9]{10,100}$/.test(code)) {
+    back.searchParams.set("error", url.searchParams.get("error")?.slice(0, 40) ?? "cancelled");
+    return page(tokenPage(back.toString(), null, SocialsWhere, 0));
+  }
+  back.searchParams.set("code", code);
+  return page(tokenPage(back.toString(), code, SocialsWhere, Date.now() + TokenSeconds * 1000));
+}
+
+function page(html: string): Response {
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 
 // a forum they can't see in discord isn't listed, except a paid one, which shows locked so people know it's there
@@ -236,7 +260,15 @@ function lockedFor(module: FeedModule, index: FeedIndex, session: Session): bool
   return module.paid ? true : null;
 }
 
-function listFor(index: FeedIndex, session: Session, origin: string, counts: Map<string, number>, copies: ZipCopies, zipBase: string | null) {
+// what the list says about how people use each module: all-time downloads, this week against last, and the hearts
+interface Usage {
+  counts: Map<string, number>;
+  weekly: Map<string, Week>;
+  hearts: Map<string, number>;
+  mine: Set<string>;
+}
+
+function listFor(index: FeedIndex, session: Session, origin: string, usage: Usage, copies: ZipCopies, zipBase: string | null) {
   return index.modules.flatMap((m) => {
     const locked = lockedFor(m, index, session);
     if (locked === null) return [];
@@ -255,7 +287,12 @@ function listFor(index: FeedIndex, session: Session, origin: string, counts: Map
       subcategory: m.subcategory ?? null,
       tags: m.tags,
       flairs: m.flairs ?? m.tags,
-      downloads: counts.get(m.id) ?? 0,
+      downloads: usage.counts.get(m.id) ?? 0,
+      weekly: usage.weekly.get(m.id)?.week ?? 0,
+      lastWeek: usage.weekly.get(m.id)?.last ?? 0,
+      favourites: usage.hearts.get(m.id) ?? 0,
+      favourite: usage.mine.has(m.id),
+      ai: moreAi(aiOf(m.tags), m.listing.ai),
       paid: m.paid,
       locked,
       install: m.listing.install ?? "zip",
@@ -282,6 +319,16 @@ function listFor(index: FeedIndex, session: Session, origin: string, counts: Map
       updated: m.zip ? snowflakeTime(m.zip.message) : (m.listing.updatedAt ?? m.listing.publishedAt),
     }];
   });
+}
+
+// a heart on a module this person can see; a locked paid one can be saved too, so it's there once they buy it
+async function favourite(postId: string, on: boolean, index: FeedIndex, session: Session, env: Env): Promise<Response> {
+  const module = index.modules.find((m) => m.id === postId);
+  if (!module || lockedFor(module, index, session) === null) return json({ error: "not_found" }, 404);
+  if (!allowFavouriteChange(session.userId)) return json({ error: "slow_down" }, 429);
+  if ((await setFavourite(env, session.userId, postId, on)) === "full") return json({ error: "too_many" }, 409);
+  const hearts = await favouriteCounts(env);
+  return json({ favourite: on, favourites: hearts.get(postId) ?? 0 });
 }
 
 // lightweight counter ping for link and web modules (zip downloads are already counted on /zip with zero extra requests)

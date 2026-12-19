@@ -67,6 +67,10 @@ export interface Env {
   // [{"id": "<forum channel id>", "paid": false}, ...]
   FORUMS: string;
   INVITE_URL: string;
+  // where the module form lives, mochy.fun by default
+  FORM_ORIGIN?: string;
+  // the address discord sends sign-ins back to, the worker's own registered one; the request's own address when unset
+  LOGIN_ORIGIN?: string;
   // the role someone gets for publishing a module
   PUBLISHER_ROLE: string;
   // the mods' and devs' roles, who may use /setchart and /autoreply, split by commas; the owner and admins always may

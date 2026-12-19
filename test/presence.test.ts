@@ -296,7 +296,7 @@ test("live detection handles .mochypck, split messages, edits, packs, inline/fal
   await last().say({ op: 0, t: "THREAD_CREATE", s: 5, d: { id: "4002", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Split Pack" } });
   await last().say({ op: 0, t: "MESSAGE_CREATE", s: 6, d: packStarter });
   assert.equal(posted.length, before + 3);
-  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:dismiss:4002:4002", "hints for missing banner");
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publish:4002:4002", "offers to publish straight away, the form takes the pictures");
   await last().say({
     op: 0,
     t: "MESSAGE_CREATE",
@@ -326,7 +326,7 @@ test("live detection handles .mochypck, split messages, edits, packs, inline/fal
   await last().say({ op: 0, t: "THREAD_CREATE", s: 8, d: { id: "4004", guild_id: "g", parent_id: "free", owner_id: "maker", name: "Split Link" } });
   await last().say({ op: 0, t: "MESSAGE_CREATE", s: 9, d: linkStarter });
   assert.equal(posted.length, before + 5);
-  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:dismiss:4004:4004");
+  assert.equal(posted.at(-1)?.body.components[0].components[0].custom_id, "prompt:publishlink:4004:4004");
   await last().say({
     op: 0,
     t: "MESSAGE_CREATE",

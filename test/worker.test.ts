@@ -10,6 +10,8 @@ import { commandPayloads, CommandList } from "../src/catalog.ts";
 import type { D1, D1Statement, Env, R2Bucket } from "../src/env.ts";
 import { assetsMigrated, BlobChunkBytes, deleteBlob, deleteKey, getBlob, getJson, getText, migrateBlobsToR2, pruneExpired, putBlob, putJson, putText } from "../src/store.ts";
 import { flushDownloads, resetDownloadsForTest } from "../src/downloads.ts";
+import { resetFavouritesForTest } from "../src/favourites.ts";
+import { resetTokenTriesForTest } from "../src/signinTokens.ts";
 import { liftEndedLocks } from "../src/lock.ts";
 import { liftEndedBans } from "../src/moderation.ts";
 import { subcategoryOf } from "../src/posts.ts";
@@ -90,6 +92,11 @@ const people: Record<string, { id: string; roles: string[] | null }> = {
   "token-member": { id: "u1", roles: [] },
   "token-buyer": { id: "u2", roles: ["buyer"] },
   "token-outsider": { id: "u3", roles: null },
+  // the module makers and a mod, who sign in on the module form in the browser
+  "token-maker": { id: "maker", roles: [] },
+  "token-maker2": { id: "maker2", roles: [] },
+  "token-mod": { id: "mod", roles: [] },
+  "token-fan": { id: "fan", roles: [] },
 };
 
 const picture = (id: string) => ({ id, filename: `${id}.png`, size: 1000, url: `https://cdn.test/${id}.png`, content_type: "image/png" });
@@ -123,6 +130,10 @@ const answers: string[] = [];
 const later: Array<typeof olderZip> = [];
 
 const deletedMessages: string[] = [];
+// what the module form changed on a post: its name, its tags
+const postChanges: Array<{ post: string; change: { name?: string; applied_tags?: string[] } }> = [];
+// every card the bot posts in a channel, like a publish card in its post, read like an answer: [title] words
+const botPosts: Array<{ channel: string; card: string }> = [];
 // what /embed posted as the bot: the card, and the files sent with it by name
 const postedCards: Array<{ channel: string; embeds: any[]; attachments?: any[]; files: string[] }> = [];
 let botCalls = 0;
@@ -147,6 +158,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       packDownloads.full++;
       return new Response(data as BodyInit);
     }
+    if (url.pathname.endsWith(".png")) return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "Content-Type": "image/png" } });
     return new Response(zipBytes);
   }
   const path = url.pathname.replace("/api/v10", "");
@@ -168,6 +180,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       deletedMessages.push(path);
       return new Response(null, { status: 204 });
     }
+    if (init?.method === "POST" && typeof init.body === "string" && /^\/channels\/[^/]+\/messages$/.test(path)) {
+      const sent = JSON.parse(init.body) as { embeds?: Array<{ title?: string; description?: string }> };
+      if (sent.embeds?.length) botPosts.push({ channel: path.split("/")[2], card: sent.embeds.map((e) => `[${e.title}] ${e.description ?? ""}`).join(" ") });
+    }
     // the cards channel takes the bot's posts, the closed one says no like a channel it can't send in
     const cardChannel = init?.method === "POST" ? path.match(/^\/channels\/(cards|closed)\/messages$/)?.[1] : undefined;
     if (cardChannel === "closed") return new Response('{"message": "Missing Permissions", "code": 50013}', { status: 403 });
@@ -177,6 +193,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const files = form ? [...form.entries()].filter(([key]) => key.startsWith("files[")).map(([, file]) => (file as File).name) : [];
       postedCards.push({ channel: cardChannel, embeds: sent.embeds, attachments: sent.attachments, files });
       return ok({ id: `m${postedCards.length}`, channel_id: cardChannel });
+    }
+    // a post renamed or tagged by the module form
+    if (init?.method === "PATCH" && /^\/channels\/\d+$/.test(path)) {
+      postChanges.push({ post: path.split("/")[2], change: JSON.parse(String(init.body)) });
+      return ok({});
     }
     if (init?.method === "PUT" && path === "/applications/client/guilds/g/commands") {
       return ok([]);
@@ -189,7 +210,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const routes: Record<string, unknown> = {
       "/guilds/g": { id: "g", owner_id: "owner", roles: [{ id: "g", permissions: View }, { id: "buyer", permissions: "0" }] },
       "/guilds/g/threads/active": { threads: [freeThread, hiddenThread, packThread] },
-      "/channels/free": { available_tags: [{ id: "t-looks", name: "Looks" }], permission_overwrites: [] },
+      "/channels/free": { available_tags: [{ id: "t-looks", name: "Looks" }, { id: "t-ai", name: "Contains AI Assets" }, { id: "t-fullai", name: "Fully AI Generated" }], permission_overwrites: [] },
       "/channels/paid": { available_tags: [], permission_overwrites: [{ id: "g", type: 0, allow: "0", deny: View }, { id: "buyer", type: 0, allow: View, deny: "0" }] },
       "/channels/free/threads/archived/public": { threads: [], has_more: false },
       "/channels/paid/threads/archived/public": { threads: [paidThread], has_more: false },
@@ -356,11 +377,59 @@ async function slash(body: Record<string, unknown>, sign = true): Promise<{ stat
   return { status: 200, type: reply.type, data: reply.data, answer: answers.slice(answered).join(" | ") };
 }
 
+// the id in a command's private answer, the link to its form on mochy.fun
+const formId = (answer?: string) => answer?.match(/\/modulesubmissions\/([0-9a-f]{32})/)?.[1];
+
+// signs in on a module form the way a browser does: discord's page, the callback, then the ticket swapped for the form's cookie
+async function formSignIn(id: string, who: string): Promise<string> {
+  const start = await worker.fetch(new Request(`https://mochy.fun/modulesubmissions/signin?s=${id}`), env, ctx);
+  assert.equal(start.status, 302);
+  const location = new URL(start.headers.get("Location") ?? "");
+  assert.equal(location.searchParams.get("scope"), "identify");
+  const back = await worker.fetch(new Request(`https://feed.test/callback?code=${who}&state=${encodeURIComponent(location.searchParams.get("state") ?? "")}`), env, ctx);
+  const ticket = (back.headers.get("Location") ?? "").match(/\/modulesubmissions\/[0-9a-f]{32}#ticket=([0-9a-f]{48})$/)?.[1];
+  assert.ok(ticket, "the callback sends the browser back to the form with a ticket");
+  const session = await worker.fetch(new Request("https://mochy.fun/modulesubmissions/api/session", { method: "POST", body: JSON.stringify({ ticket }), headers: { "Content-Type": "application/json" } }), env, ctx);
+  return (session.headers.get("Set-Cookie") ?? "").split(";")[0];
+}
+
+async function formCall(path: string, cookie: string, method = "GET", body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const init: RequestInit = { method, headers: { Cookie: cookie, ...headers } };
+  if (body instanceof Uint8Array) init.body = body as BodyInit;
+  else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    (init.headers as Record<string, string>)["Content-Type"] = "application/json";
+  }
+  return worker.fetch(new Request(`https://mochy.fun${path}`, init), env, ctx);
+}
+
+// the maker's half of a module command: open the form from its private answer, sign in, send it; done is what the form says, card what landed in the post
+async function viaForm(ran: Promise<{ answer?: string }> | { answer?: string }, who: string, answers: Record<string, unknown> = {}): Promise<{ status: number; facts: any; done?: string; notes?: string[]; message?: string; card: string }> {
+  const { answer } = await ran;
+  const id = formId(answer);
+  assert.ok(id, `a form link, not: ${answer}`);
+  const cookie = await formSignIn(id, who);
+  const facts = await (await formCall(`/modulesubmissions/api/${id}`, cookie)).json() as any;
+  // a look needs a preview, so one goes up first like the maker would add it
+  const previews = facts.previewsRequired && !facts.previews.length && !("previews" in answers)
+    ? [((await (await formCall(`/modulesubmissions/api/${id}/picture`, cookie, "PUT", new Uint8Array([137, 80, 78, 71]), { "Content-Type": "image/png" })).json()) as { id: string }).id]
+    : undefined;
+  const before = botPosts.length;
+  const sent = await formCall(`/modulesubmissions/api/${id}`, cookie, "POST", { ai: "none", ...(facts.kind === "publish" ? { name: facts.name } : {}), ...(previews ? { previews } : {}), ...answers });
+  await Promise.all(pending);
+  const body = await sent.json() as { done?: string; notes?: string[]; message?: string; error?: string };
+  if (sent.status !== 200) console.log(`form ${id} for ${who} said ${sent.status}: ${JSON.stringify(body)} (facts: ${JSON.stringify(facts).slice(0, 300)})`);
+  return { status: sent.status, facts, ...body, card: botPosts.slice(before).map((p) => p.card).join(" | ") };
+}
+
 // what a done command looks like: the private answer, the public message, and the private answer cleared away
 const done = (text: string) => `${text} | public: ${text} | private answer cleared`;
 // a publish or an update says it privately in words, then posts its card for everyone
 const carded = (text: string, card: string) => `${text} | public: ${card} | private answer cleared`;
 const updated = carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] ");
+// what the form says once an update is sent, and the card it leaves in the post
+const updatedNow = ["Updated Liquid Glass to 2.2.", "[⬆️ Liquid Glass 2.2] "];
+const sentAndCard = (sent: { done?: string; card: string }) => [sent.done, sent.card];
 
 const command = (name: string, who: string, message: string, permissions = "0", channel = "1001") =>
   slash({ type: 2, channel_id: channel, data: { name, options: [{ name: "message", value: message }] }, member: { user: { id: who }, permissions } });
@@ -370,10 +439,12 @@ test("/update picks a message's zip and keeps it", async () => {
   assert.equal((await slash({ type: 1 }, false)).status, 401);
   assert.equal((await slash({ type: 1 })).type, 1);
 
-  const done = await update("maker", "https://discord.com/channels/916351383341522994/1001/999");
-  assert.equal(done.type, 5);
-  assert.equal(done.answer, updated);
-  assert.equal((await update("maker", "999")).answer, updated);
+  // the command answers privately with the form, and the post only takes the new zip once the form is sent
+  const asked = await update("maker", "https://discord.com/channels/916351383341522994/1001/999");
+  assert.equal(asked.type, 5);
+  assert.match(asked.answer ?? "", /^Finish this update on this form: https:\/\/mochy\.fun\/modulesubmissions\/[0-9a-f]{32}\n/);
+  assert.deepEqual(sentAndCard(await viaForm(asked, "maker")), updatedNow);
+  assert.deepEqual(sentAndCard(await viaForm(update("maker", "999"), "maker")), updatedNow);
   assert.equal((await getJson<{ modules: Array<{ id: string; zip: { message: string } }> }>(env, "index"))?.modules.find((m) => m.id === "1001")?.zip.message, "999");
 
   // the next cron run keeps the pick even though a newer zip from the author sits in the post
@@ -390,7 +461,7 @@ test("/update picks a message's zip and keeps it", async () => {
   assert.equal((await getJson<{ modules: Array<{ id: string; zip: { message: string } }> }>(env, "index"))?.modules.find((m) => m.id === "1001")?.zip.message, String(1n << 62n));
 
   assert.match((await update("fan", "999")).answer ?? "", /Only the person who made this post can change it/);
-  assert.equal((await update("mod", "999", String(1n << 34n))).answer, updated);
+  assert.deepEqual(sentAndCard(await viaForm(update("mod", "999", String(1n << 34n)), "mod")), updatedNow);
   assert.match((await update("maker", "1002")).answer ?? "", /couldn't find a \.zip/);
   assert.match((await update("maker", "999", "0", "elsewhere")).answer ?? "", /isn't in a module post/);
   assert.match((await update("maker", "not a link")).answer ?? "", /copy its link/);
@@ -402,67 +473,85 @@ test("publishing fills the store page", async () => {
     const body = (await (await call("/modules", member)).json()) as { modules: Array<Record<string, any>> };
     return Object.fromEntries(body.modules.map((m) => [m.id, m]));
   };
+  const asMaker = { user: { id: "maker" }, permissions: "0" };
   assert.equal((await listed())["3001"], undefined, "a post nobody published stays out of the store");
   assert.match((await command("update", "maker2", "3004", "0", "3001")).answer ?? "", /Run \/publish on it first/);
-  assert.match((await command("publish", "maker2", "3001", "0", "3001")).answer ?? "", /at least one picture/);
+  assert.match((await command("publish", "maker2", "1002", "0", "1001")).answer ?? "", /Only the person who made this post/);
 
-  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, carded("Published **Unlisted Thing** 2.2.", "[📦 Unlisted Thing 2.2] Fresh look."));
+  // the command only offers the form; the store page is made once the form is sent, with the picture from the post as its banner
+  const asked = await command("publish", "maker2", "3004", "0", "3001");
+  assert.match(asked.answer ?? "", /^Finish publishing on this form: https:\/\/mochy\.fun\/modulesubmissions\/[0-9a-f]{32}\n/);
+  assert.equal((await listed())["3001"], undefined, "nothing is published before the form is sent");
+  const published = await viaForm(asked, "maker2", { ai: "contains" });
+  assert.equal(published.facts.version, "2.2");
+  assert.equal(published.facts.versionFixed, true, "a zip's version comes from its manifest");
+  assert.deepEqual(sentAndCard(published), ["Published Unlisted Thing 2.2.", "[📦 Unlisted Thing 2.2] Fresh look."]);
   assert.deepEqual(rolesGiven, ["/guilds/g/members/maker2/roles/role-publisher"]);
+  // the ai answer puts the forum's own tag on the post
+  assert.deepEqual(postChanges.at(-1), { post: "3001", change: { applied_tags: ["t-ai"] } });
   let store = await listed();
   assert.equal(store["3001"].name, "Unlisted Thing");
   assert.equal(store["3001"].description, "Fresh look.");
   assert.equal(store["3001"].banner, "https://feed.test/pictures/3001/pic9");
+  assert.equal(store["3001"].ai, "contains");
   assert.equal(typeof store["3001"].updated, "number");
 
-  // pictures for the liquid glass post: two previews, then the first of them as its banner, then a new icon
-  assert.equal((await command("preview", "maker", "1005")).answer, done("**Liquid Glass** has 2 new previews."));
-  assert.equal((await command("banner", "maker", "1005")).answer, done("New banner for **Liquid Glass**."));
-  assert.equal((await command("icon", "maker", "1004")).answer, done("New icon for **Liquid Glass**."));
-  assert.match((await command("icon", "maker", "1002")).answer ?? "", /no pictures/);
-  // a zip with a picture next to it updates the zip and makes the picture the banner
-  assert.equal((await command("update", "maker", "1004")).answer, carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] "));
+  // the liquid glass post's pictures go on the /edit form: previews uploaded in the order picked, a banner from a link, an icon uploaded
+  const editing = await slash({ type: 2, channel_id: "1001", data: { name: "edit" }, member: asMaker });
+  const form = formId(editing.answer) ?? "";
+  const cookie = await formSignIn(form, "maker");
+  const send = async (type = "image/webp", bytes = new Uint8Array([1, 2, 3])) => formCall(`/modulesubmissions/api/${form}/picture`, cookie, "PUT", bytes, { "Content-Type": type });
+  const upload = async () => (await (await send()).json()) as { id: string; url: string };
+  const [first, second, icon, leftOut] = [await upload(), await upload(), await upload(), await upload()];
+  assert.match(first.url, /^https:\/\/mochy\.fun\/pictures\/1001\/u[0-9a-f]{16}$/);
+  const linked = (await (await formCall(`/modulesubmissions/api/${form}/picture-link`, cookie, "POST", { url: "https://cdn.test/pic1.png" })).json()) as { id: string };
+  assert.ok(linked.id, "a picture from a link is copied in");
+  assert.equal((await send("text/plain")).status, 415, "only pictures");
+  assert.equal((await send("image/png", new Uint8Array(2 * 1024 * 1024 + 1))).status, 413, "pictures are shrunk before they're sent");
+  assert.equal((await formCall(`/modulesubmissions/api/${form}/picture-link`, cookie, "POST", { url: "http://cdn.test/pic1.png" })).status, 400, "only https links");
+  const saved = await formCall(`/modulesubmissions/api/${form}`, cookie, "POST", { ai: "none", previews: [second.id, first.id], banner: linked.id, icon: icon.id });
+  assert.equal(((await saved.json()) as { done: string }).done, "Saved your changes to Liquid Glass.");
   store = await listed();
-  assert.deepEqual(store["1001"].previews, ["https://feed.test/pictures/1001/pic2", "https://feed.test/pictures/1001/pic3"]);
-  assert.equal(store["1001"].banner, "https://feed.test/pictures/1001/pic1");
-  assert.equal(store["1001"].icon, "https://feed.test/pictures/1001/pic1");
-  const served = await call("/pictures/1001/pic2");
+  assert.deepEqual(store["1001"].previews, [`https://feed.test/pictures/1001/${second.id}`, `https://feed.test/pictures/1001/${first.id}`]);
+  assert.equal(store["1001"].banner, `https://feed.test/pictures/1001/${linked.id}`);
+  assert.equal(store["1001"].icon, `https://feed.test/pictures/1001/${icon.id}`);
+  const served = await call(`/pictures/1001/${first.id}`);
   assert.equal(served.status, 200);
-  assert.equal(served.headers.get("Content-Type"), "image/png");
+  assert.equal(served.headers.get("Content-Type"), "image/webp");
+  assert.equal((await call(`/pictures/1001/${leftOut.id}`)).status, 404, "a picture sent but left out is cleared away");
+  assert.equal((await formCall(`/modulesubmissions/api/${form}`, cookie)).status, 404, "a sent form is done");
 
-  // /preview with addimage=true appends onto existing previews instead of replacing them, while addimage=false replaces
-  const addedPreview = await slash({
-    type: 2,
-    channel_id: "1001",
-    data: { name: "preview", options: [{ name: "message", value: "1004" }, { name: "addimage", value: true }] },
-    member: { user: { id: "maker" }, permissions: "0" },
-  });
-  assert.equal(addedPreview.answer, done("Added 1 preview to **Liquid Glass** (3 total)."));
-  assert.deepEqual((await listed())["1001"].previews, [
-    "https://feed.test/pictures/1001/pic2",
-    "https://feed.test/pictures/1001/pic3",
-    "https://feed.test/pictures/1001/pic1",
-  ]);
-  const replacedPreview = await slash({
-    type: 2,
-    channel_id: "1001",
-    data: { name: "preview", options: [{ name: "message", value: "1005" }, { name: "addimage", value: false }] },
-    member: { user: { id: "maker" }, permissions: "0" },
-  });
-  assert.equal(replacedPreview.answer, done("**Liquid Glass** has 2 new previews."));
-  assert.deepEqual((await listed())["1001"].previews, [
-    "https://feed.test/pictures/1001/pic2",
-    "https://feed.test/pictures/1001/pic3",
-  ]);
+  // a form only opens for the one who ran the command, and the page asks anyone else to sign in
+  const other = formId((await slash({ type: 2, channel_id: "1001", data: { name: "edit" }, member: asMaker })).answer) ?? "";
+  assert.equal((await formCall(`/modulesubmissions/api/${other}`, "")).status, 401);
+  assert.equal(((await (await formCall(`/modulesubmissions/api/${other}`, "")).json()) as { signIn: string }).signIn, `/modulesubmissions/signin?s=${other}`);
+  assert.equal((await formCall(`/modulesubmissions/api/${other}`, await formSignIn(other, "fan"))).status, 403);
+  const page = await worker.fetch(new Request(`https://mochy.fun/modulesubmissions/${other}`), env, ctx);
+  assert.equal(page.headers.get("Content-Type"), "text/html; charset=utf-8");
+  assert.match(await page.text(), new RegExp(`data-id="${other}"`));
+  // a look needs at least one preview
+  const empty = await formCall(`/modulesubmissions/api/${other}`, await formSignIn(other, "maker"), "POST", { ai: "none", previews: [] });
+  assert.equal(empty.status, 422);
+  assert.match(((await empty.json()) as { message: string }).message, /at least one preview/);
+
+  // a new zip with a picture next to it keeps the banner the store page already has
+  assert.deepEqual(sentAndCard(await viaForm(command("update", "maker", "1004"), "maker")), updatedNow);
+  assert.equal((await listed())["1001"].banner, `https://feed.test/pictures/1001/${linked.id}`);
 
   // renaming the forum post renames the module at the next cron run
   hiddenThread.name = "[LOOKS] Renamed Thing";
   await worker.scheduled({}, env, ctx);
   await Promise.all(pending);
   assert.equal((await listed())["3001"].name, "Renamed Thing");
+  // and a new name on the form renames the post, the [TAG] in front kept
+  await viaForm(command("publish", "maker2", "3004", "0", "3001"), "maker2", { name: "Brand New Thing", ai: "none" });
+  assert.deepEqual(postChanges.at(-1), { post: "3001", change: { name: "[LOOKS] Brand New Thing" } });
 
   // without the right to hand out roles the publish still goes through, and only the publisher hears about the role
   roleFails = true;
-  assert.equal((await command("publish", "maker2", "3004", "0", "3001")).answer, "Published, but I couldn't hand out the publisher role. The bot needs Manage Roles, with its own role above that one. | public: [📦 Renamed Thing 2.2] Fresh look.");
+  const again = await viaForm(command("publish", "maker2", "3004", "0", "3001"), "maker2", { ai: "none" });
+  assert.deepEqual(again.notes, ["Published, but I couldn't hand out the publisher role. The bot needs Manage Roles, with its own role above that one."]);
+  assert.equal(again.card, "[📦 Renamed Thing 2.2] Fresh look.");
 });
 
 test("publishing by link or as a web page, and hidden messages", async () => {
@@ -472,7 +561,8 @@ test("publishing by link or as a web page, and hidden messages", async () => {
   assert.match((await command("publish", "maker", "1006")).answer ?? "", /Turn on Message Content Intent/);
 
   roleFails = false;
-  assert.equal((await command("publishlink", "maker2", "3005", "0", "3001")).answer, carded("Published **Renamed Thing**, added from its link.", "[📦 Renamed Thing] Get it here and enjoy"));
+  // publishing again keeps the banner it has, unless the form picks the picture in the post
+  assert.equal((await viaForm(command("publishlink", "maker2", "3005", "0", "3001"), "maker2", { banner: "post" })).card, "[📦 Renamed Thing] Get it here and enjoy");
   let store = await listed();
   assert.equal(store["3001"].install, "link");
   assert.equal(store["3001"].link, "https://github.com/someone/glass-module");
@@ -483,8 +573,8 @@ test("publishing by link or as a web page, and hidden messages", async () => {
   assert.equal((await call("/modules/3001/zip", member)).status, 404, "a linked module has no zip to hand out");
   assert.match((await command("update", "maker2", "3004", "0", "3001")).answer ?? "", /published as a link/);
 
-  assert.equal((await command("publishweb", "maker2", "3006", "0", "3001")).answer, carded("Published **Renamed Thing**, a web page.", "[📦 Renamed Thing] Try it on ."));
-  assert.match((await command("publishweb", "maker2", "3004", "0", "3001")).answer ?? "", /web page's link and at least one picture/);
+  assert.equal((await viaForm(command("publishweb", "maker2", "3006", "0", "3001"), "maker2")).card, "[📦 Renamed Thing] Try it on .");
+  assert.match((await command("publishweb", "maker2", "3004", "0", "3001")).answer ?? "", /message with the web page's link\. You'll pick its pictures on the form/);
 
   // the cron keeps a web module as it is, and a post whose messages all come back hidden keeps its zip instead of leaving the store
   hideEverything = true;
@@ -543,7 +633,8 @@ test("only official builds get in", async () => {
   await turnedAway(await worker.fetch(new Request("https://feed.test/modules", { headers: { Authorization: `Bearer ${member}`, "X-Mochy-Time": stale.time, "X-Mochy-Sign": stale.signature } }), env, ctx));
   assert.equal((await call("/modules", member)).status, 200, "an official build still gets in");
   // pictures need no signature so coil can load store art directly; signed /signout still works
-  assert.equal((await call("/pictures/1001/pic2", undefined, "GET", false)).status, 200);
+  const art = (await getJson<{ banner: { id: string } }>(env, "listing:3001"))?.banner.id;
+  assert.equal((await call(`/pictures/3001/${art}`, undefined, "GET", false)).status, 200);
   assert.equal((await call("/signout", member, "POST", true)).status, 200);
 });
 
@@ -551,7 +642,7 @@ test("a module pack holds several zips and links", async () => {
   const member = await signIn("member");
   const listed = async () => Object.fromEntries(((await (await call("/modules", member)).json()) as { modules: Array<Record<string, any>> }).modules.map((m) => [m.id, m]));
   assert.match((await command("modulepack", "maker2", "3008", "0", "3001")).answer ?? "", /at least two modules/);
-  assert.equal((await command("modulepack", "maker2", "3007", "0", "3001")).answer, carded("Published **Renamed Thing**, a pack of 4 modules.", "[📦 Renamed Thing] Two looks and more: and"));
+  assert.equal((await viaForm(command("modulepack", "maker2", "3007", "0", "3001"), "maker2")).card, "[📦 Renamed Thing] Two looks and more: and");
   const pack = (await listed())["3001"];
   assert.equal(pack.install, "pack");
   assert.equal(pack.description, "Two looks and more: and");
@@ -607,7 +698,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(postLinkPublish.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] a glass for the bars"));
+  assert.equal((await viaForm(postLinkPublish, "maker2")).card, "[📦 Renamed Thing 2.2] a glass for the bars");
 
   // /publish [msg with description + picture] [msg with zip]
   const splitZip = await slash({
@@ -616,7 +707,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     data: { name: "publish", options: [{ name: "message", value: "3005" }, { name: "module", value: "3001" }] },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(splitZip.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] Get it here https://github.com/someone/glass-module and enjoy"));
+  assert.equal((await viaForm(splitZip, "maker2", { banner: "post" })).card, "[📦 Renamed Thing 2.2] Get it here https://github.com/someone/glass-module and enjoy");
   let store = await listed();
   let mod = store.modules.find((m) => m.id === "3001");
   assert.equal(mod?.install, "zip");
@@ -629,7 +720,7 @@ test("/publish with a separate module arg and /unpublish remove a post cleanly",
     data: { name: "publish", options: [{ name: "message", value: "3005" }, { name: "module", value: "https://github.com/someone/other-module" }] },
     member: { user: { id: "maker2" }, permissions: "0" },
   });
-  assert.equal(splitLink.answer, carded("Published **Renamed Thing**, added from its link.", "[📦 Renamed Thing] Get it here https://github.com/someone/glass-module and enjoy"));
+  assert.equal((await viaForm(splitLink, "maker2")).card, "[📦 Renamed Thing] Get it here https://github.com/someone/glass-module and enjoy");
   store = await listed();
   mod = store.modules.find((m) => m.id === "3001");
   assert.equal(mod?.install, "link");
@@ -726,12 +817,12 @@ test("prompt buttons publish, update, dismiss and reject outsiders", async () =>
 
   // author clicks Publish -> publishes and deletes the prompt message
   const pub = await click("maker2", "prompt:publish:3001:3004");
-  assert.equal(pub.answer, carded("Published **Renamed Thing** 2.2.", "[📦 Renamed Thing 2.2] Fresh look."));
+  assert.equal((await viaForm(pub, "maker2")).card, "[📦 Renamed Thing 2.2] Fresh look.");
   assert.equal(deletedMessages.at(-1), "/channels/3001/messages/7777");
 
   // author clicks Update -> updates and deletes the prompt message
   const upd = await click("maker", "prompt:update:1001:999", "1001", "7778");
-  assert.equal(upd.answer, carded("Updated **Liquid Glass** to 2.2.", "[⬆️ Liquid Glass 2.2] "));
+  assert.equal((await viaForm(upd, "maker")).card, "[⬆️ Liquid Glass 2.2] ");
   assert.equal(deletedMessages.at(-1), "/channels/1001/messages/7778");
 
   // author clicks Nah/Dismiss -> deletes prompt silently
@@ -833,17 +924,17 @@ test("r2 stores icons and pictures, migrates legacy d1 blobs, and switches /modu
   assert.ok(moved > 0, "migrated legacy blobs from d1 to r2");
   assert.equal(await assetsMigrated(r2Env), true);
   assert.equal(await r2Env.DB.prepare("SELECT COUNT(*) AS n FROM blobs").first<{ n: number }>().then((r) => r?.n), 0);
-  assert.ok(objects.has("pictures/1001/pic1"), "picture moved to r2 under pictures/<post>/<id>");
+  assert.ok([...objects.keys()].some((key) => key.startsWith("pictures/1001/")), "pictures moved to r2 under pictures/<post>/<id>");
 
   // once migration completes, /modules switches icons and pictures straight to ASSETS_URL
   const after = (await (await call("/modules", member, "GET", true, r2Env)).json()) as { modules: Array<{ id: string; icon: string | null; banner: string | null; previews: string[] }> };
   const glassAfter = after.modules.find((m) => m.id === "1001");
-  assert.equal(glassAfter?.banner, "https://cdn.mochy.fun/pictures/1001/pic1");
-  assert.equal(glassAfter?.icon, "https://cdn.mochy.fun/pictures/1001/pic1");
+  assert.match(glassAfter?.banner ?? "", /^https:\/\/cdn\.mochy\.fun\/pictures\/1001\/[0-9a-z]+$/);
+  assert.match(glassAfter?.icon ?? "", /^https:\/\/cdn\.mochy\.fun\/pictures\/1001\/[0-9a-z]+$/);
   assert.ok(glassAfter?.previews.every((u) => u.startsWith("https://cdn.mochy.fun/pictures/1001/")));
 
   // worker fallback routes (/pictures/... and /icons/...) still serve from r2 for older clients
-  const fallback = await call("/pictures/1001/pic1", undefined, "GET", false, r2Env);
+  const fallback = await call(new URL(glassAfter?.banner ?? "").pathname, undefined, "GET", false, r2Env);
   assert.equal(fallback.status, 200);
 });
 
@@ -951,7 +1042,7 @@ test(".mochypck publishes, updates via range fetch, serves octet-stream, and wor
 
   // 1. split-message Publish button (starter has .mochypck + description, reply has banner)
   const pub = await click("prompt:publish:4001:4001:4002", "8001");
-  assert.equal(pub.answer, carded("Published **Spotify Pack** 2.0.0.", "[📦 Spotify Pack 2.0.0] Stream from Spotify."));
+  assert.equal((await viaForm(pub, "maker2")).card, "[📦 Spotify Pack 2.0.0] Stream from Spotify.");
   assert.equal(deletedMessages.at(-1), "/channels/4001/messages/8001");
 
   const member = await signIn("member");
@@ -984,17 +1075,17 @@ test(".mochypck publishes, updates via range fetch, serves octet-stream, and wor
   const beforeRange = packDownloads.range;
   const beforeFull = packDownloads.full;
   const upd = await click("prompt:update:4001:4003", "8002");
-  assert.equal(upd.answer, carded("Updated **Spotify Pack** to 2.1.0.", "[⬆️ Spotify Pack 2.1.0] Was 2.0.0 before."));
+  assert.equal((await viaForm(upd, "maker2")).card, "[⬆️ Spotify Pack 2.1.0] Was 2.0.0 before.");
   assert.equal(packDownloads.range, beforeRange + 1, "used range request for .mochypck header");
   assert.equal(packDownloads.full, beforeFull, "skipped full payload download when pack has no icon");
 
   // 3. split-message Publish Link button (link message + banner reply)
   const pubLink = await click("prompt:publishlink:4001:4004:4002", "8003");
-  assert.equal(pubLink.answer, carded("Published **Spotify Pack**, added from its link.", "[📦 Spotify Pack] Get it at"));
+  assert.equal((await viaForm(pubLink, "maker2")).card, "[📦 Spotify Pack] Get it at");
 
   // 4. split-message Publish Pack button (mixed .zip + .mochypck message + banner reply)
   const pubPack = await click("prompt:modulepack:4001:4005:4002", "8004");
-  assert.equal(pubPack.answer, carded("Published **Spotify Pack**, a pack of 2 modules.", "[📦 Spotify Pack] Zip plus binary pack"));
+  assert.equal((await viaForm(pubPack, "maker2")).card, "[📦 Spotify Pack] Zip plus binary pack");
   const afterPack = (await (await call("/modules", member)).json()) as { modules: Array<Record<string, unknown>> };
   const bundle = afterPack.modules.find((m) => m.id === "4001") as { install: string; description: string; pack: Array<Record<string, unknown>> };
   assert.equal(bundle.install, "pack");
@@ -1479,35 +1570,6 @@ test("short names like /b, /ub and /uw run the real mod commands, dropdowns incl
   assert.deepEqual(typing.data.choices, [{ name: "1. loud (1970-01-01)", value: 1 }]);
 });
 
-test("/description changes the store page's words, typed or in a box", async () => {
-  const maker = { user: { id: "maker" }, permissions: "0" };
-  const box = (value: string, who = maker) =>
-    slash({ type: 5, channel_id: "1001", data: { custom_id: "description:1001", components: [{ type: 1, components: [{ type: 4, custom_id: "text", value }] }] }, member: who });
-
-  // typed words go in straight away, \n making a new line
-  const typed = await slash({ type: 2, channel_id: "1001", data: { name: "description", options: [{ name: "text", value: "Glass for\\nevery bar" }] }, member: maker });
-  assert.equal(typed.answer, done("New description for **Liquid Glass**."));
-  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "Glass for\nevery bar");
-
-  // without words a box opens with the description so far
-  const opened = await slash({ type: 2, channel_id: "1001", data: { name: "description" }, member: maker });
-  assert.equal(opened.type, 9);
-  assert.equal(opened.data.custom_id, "description:1001");
-  assert.equal(opened.data.components[0].components[0].value, "Glass for\nevery bar");
-
-  // someone else's post gets a no instead of a box
-  const refused = await slash({ type: 2, channel_id: "1001", data: { name: "description" }, member: { user: { id: "fan" }, permissions: "0" } });
-  assert.equal(refused.type, 4);
-  assert.match(refused.data.content, /Only the person who made this post/);
-
-  // what comes back from the box is saved, and an empty box hands the store the module's own words again
-  assert.equal((await box("Clear glass")).answer, done("New description for **Liquid Glass**."));
-  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "Clear glass");
-  assert.equal((await box("")).answer, done("Cleared the store description for **Liquid Glass**."));
-  assert.equal((await getJson<{ description: string }>(env, "listing:1001"))?.description, "");
-  assert.match((await box("sneaky", { user: { id: "fan" }, permissions: "0" })).answer ?? "", /Only the person who made this post/);
-});
-
 test("/embed posts a card as the bot with a picture, typed or in a box, only for mods", async () => {
   const mod = { user: { id: "mod" }, permissions: "0", roles: ["junior-role"] };
   const banner = { id: "pic", filename: "My Banner.png", size: 1000, url: "https://cdn.test/banner.png", content_type: "image/png" };
@@ -1545,4 +1607,100 @@ test("/embed posts a card as the bot with a picture, typed or in a box, only for
   // a box answered twice, or after its wait ran out, finds nothing to post
   assert.match((await box("i1", "again", "")).answer ?? "", /open too long/);
   assert.equal(postedCards.length, 3);
+});
+
+test("the list says how a module was made, how it's trending this week and who saved it", async () => {
+  resetDownloadsForTest();
+  resetFavouritesForTest();
+  await env.DB.prepare("DELETE FROM module_downloads_daily").run();
+  await env.DB.prepare("DELETE FROM favourites").run();
+  await putJson(env, "listing:1001", listing);
+  await putJson(env, "listing:2001", listing);
+  // two linked modules, so their tags are all that's read
+  const linked = { ...listing, install: "link", link: "https://github.com/maker/thing" };
+  await putJson(env, "listing:4001", linked);
+  await putJson(env, "listing:3001", linked);
+  const before = packThread.applied_tags;
+  packThread.applied_tags = ["t-ai"] as never[];
+  hiddenThread.applied_tags = ["t-ai", "t-fullai"] as never[];
+  try {
+    await worker.scheduled({}, env, ctx);
+    await Promise.all(pending);
+    const member = await signIn("member");
+    const buyer = await signIn("buyer");
+
+    // this week is today and the six days before it, last week the seven before that, older days count for neither
+    const today = Math.floor(Date.now() / 86_400_000);
+    for (const [post, day, count] of [["1001", today, 3], ["1001", today - 6, 2], ["1001", today - 9, 4], ["4001", today - 8, 6], ["4001", today - 20, 50]] as const) {
+      await env.DB.prepare("INSERT INTO module_downloads_daily (post_id, day, count) VALUES (?, ?, ?)").bind(post, day, count).run();
+    }
+
+    // a heart from two people, then one takes theirs back
+    assert.deepEqual(await (await call("/favourites/1001", member, "PUT")).json(), { favourite: true, favourites: 1 });
+    assert.deepEqual(await (await call("/favourites/1001", buyer, "PUT")).json(), { favourite: true, favourites: 2 });
+    assert.deepEqual(await (await call("/favourites/4001", buyer, "PUT")).json(), { favourite: true, favourites: 1 });
+    assert.deepEqual(await (await call("/favourites/4001", buyer, "PUT")).json(), { favourite: true, favourites: 1 }, "saving twice is still one heart");
+    assert.deepEqual(await (await call("/favourites/4001", buyer, "DELETE")).json(), { favourite: false, favourites: 0 });
+    assert.equal((await call("/favourites/9999", member, "PUT")).status, 404, "only modules in the store can be saved");
+    assert.deepEqual(await (await call("/favourites", buyer)).json(), { favourites: ["1001"] });
+
+    const list = (await (await call("/modules", member)).json()) as { trending: string[]; favourited: string[]; categories: string[]; modules: Array<{ id: string; ai: string; weekly: number; lastWeek: number; favourites: number; favourite: boolean }> };
+    const byId = Object.fromEntries(list.modules.map((m) => [m.id, m]));
+    assert.deepEqual([byId["1001"].weekly, byId["1001"].lastWeek], [5, 4]);
+    assert.deepEqual([byId["4001"].weekly, byId["4001"].lastWeek], [0, 6]);
+    assert.deepEqual(list.trending, ["1001"], "only this week's downloads trend");
+    assert.deepEqual(list.favourited, ["1001"]);
+    assert.deepEqual([byId["1001"].favourites, byId["1001"].favourite], [2, true]);
+    assert.equal(byId["4001"].favourite, false);
+    // the ai tags become a note, fully generated winning over contains, and never a store category
+    assert.equal(byId["1001"].ai, "none");
+    assert.equal(byId["4001"].ai, "contains");
+    assert.equal(byId["3001"].ai, "full");
+    assert.ok(!list.categories.some((c) => /ai/i.test(c)), "ai tags aren't categories");
+  } finally {
+    packThread.applied_tags = before;
+    hiddenThread.applied_tags = [];
+  }
+});
+
+test("the page after sign-in has a token to paste in mochy, good once and for ten minutes", async () => {
+  resetTokenTriesForTest();
+  const start = await call("/login?state=abcdefghijklmnop1234");
+  const oauthState = new URL(start.headers.get("Location") ?? "").searchParams.get("state") ?? "";
+  const back = await call(`/callback?code=member&state=${encodeURIComponent(oauthState)}`);
+  const page = await back.text();
+  assert.equal(back.headers.get("Cache-Control"), "no-store");
+  assert.match(page, /Copy Token here if unsuccessful/);
+  assert.match(page, /Continue to mochy/);
+  const session = page.match(/session=([0-9a-f]{64})/)?.[1];
+  const token = page.match(/<code id="token">([A-Z0-9]{4}-[A-Z0-9]{4})<\/code>/)?.[1] ?? "";
+  assert.ok(session && token, "the page carries the app link and the token");
+
+  const redeem = async (typed: string, ip = "1.2.3.4") => {
+    const { time, signature } = await sign("POST", "/redeem", "");
+    return worker.fetch(new Request("https://feed.test/redeem", { method: "POST", body: JSON.stringify({ token: typed }), headers: { "Content-Type": "application/json", "X-Mochy-Time": time, "X-Mochy-Sign": signature, "CF-Connecting-IP": ip } }), env, ctx);
+  };
+  // typed in lowercase without the dash still works, once
+  const got = await redeem(token.toLowerCase().replace("-", ""));
+  assert.deepEqual(await got.json(), { session });
+  assert.equal((await redeem(token)).status, 400, "a token works once");
+  assert.equal((await call("/me", session)).status, 200, "the session it handed over is signed in");
+  // only official builds can redeem one
+  assert.equal((await worker.fetch(new Request("https://feed.test/redeem", { method: "POST", body: JSON.stringify({ token }) }), env, ctx)).status, 403);
+  // guessing runs out of tries
+  for (let i = 0; i < 8; i++) await redeem("AAAA-AAAA", "6.6.6.6");
+  assert.equal((await redeem("AAAA-AAAA", "6.6.6.6")).status, 429);
+  // and a token runs out after ten minutes
+  await env.DB.prepare("UPDATE kv SET expires_at = ? WHERE key LIKE 'paste:%'").bind(Date.now() - 1).run();
+  const stale = (await (await call(`/callback?code=member&state=${encodeURIComponent(oauthState)}`)).text()).match(/<code id="token">([A-Z0-9-]+)<\/code>/)?.[1] ?? "";
+  await env.DB.prepare("UPDATE kv SET expires_at = ? WHERE key LIKE 'paste:%'").bind(Date.now() - 1).run();
+  assert.equal((await redeem(stale)).status, 400);
+
+  // socials signs in on its own app; its page shows discord's code and links back to mochy
+  const socials = await (await call("/socials/signed-in?code=abcdefghij1234567890&state=st4te1234567890ab", undefined, "GET", false)).text();
+  assert.match(socials, /<code id="token">abcdefghij1234567890<\/code>/);
+  assert.match(socials, /mochy-socials:\/\/signed-in\?state=st4te1234567890ab&amp;code=abcdefghij1234567890/);
+  const cancelled = await (await call("/socials/signed-in?error=access_denied&state=st4te1234567890ab", undefined, "GET", false)).text();
+  assert.doesNotMatch(cancelled, /id="token"/);
+  assert.match(cancelled, /didn't finish/);
 });

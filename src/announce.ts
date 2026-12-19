@@ -57,13 +57,15 @@ export function publishedCard(env: Env, postId: string, name: string, module: Fe
 }
 
 // a smaller card for a new version, with the old one next to it when it changed
-export function updatedCard(env: Env, postId: string, name: string, module: FeedModule | null, listing: Listing, oldVersion: string | null): Announcement {
+export function updatedCard(env: Env, postId: string, name: string, module: FeedModule | null, listing: Listing, oldVersion: string | null, note = ""): Announcement {
   const version = module?.version ?? null;
   const moved = oldVersion && version && oldVersion !== version;
+  // what the maker wrote on the form about this version comes first
+  const words = [note.trim().slice(0, 1000), moved ? `Was ${oldVersion} before.` : ""].filter(Boolean).join("\n\n");
   return {
     author: { name: "Updated in Mochy's module store" },
     title: `⬆️ ${name}${version ? ` ${version}` : ""}`,
-    description: moved ? `Was ${oldVersion} before.` : "",
+    description: words,
     color: UpdatedColor,
     ...pictures(env, postId, module, listing, false),
     footer: { text: "/help shows every command" },
@@ -74,8 +76,7 @@ export function updatedCard(env: Env, postId: string, name: string, module: Feed
 function howToChange(install: Install): string {
   return [
     `**New version:** ${NewVersion[install]}`,
-    "**Description:** `/description` opens a box with the current one to edit.",
-    "**Pictures:** `/banner`, `/icon` or `/preview` on a message with them.",
+    "**Description, pictures and previews:** `/edit` sends you a form for them.",
     "**Name:** rename this post.",
     "**Take it down:** `/unpublish`.",
   ].join("\n");

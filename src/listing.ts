@@ -2,6 +2,7 @@
 
 import type { Attachment } from "./discord.ts";
 import type { Env } from "./env.ts";
+import type { AiUse } from "./posts.ts";
 import { deleteBlob, deleteKey, getJson, putBlob, putJson } from "./store.ts";
 
 // discord's own picture links run out after a day, so each picture is copied; this keeps one quick to load
@@ -51,6 +52,10 @@ export interface Listing {
   publishedAt: number;
   // when a linked module's link was last published; a zip module goes by its zip's message instead
   updatedAt?: number;
+  // what the maker said about ai art on the form; the forum's ai tags say it too, and the store shows the higher of the two
+  ai?: AiUse;
+  // a linked module's version, typed on the form since there's no manifest to read it from
+  version?: string | null;
 }
 
 export async function loadListing(env: Env, postId: string): Promise<Listing | null> {
@@ -77,6 +82,12 @@ export async function savePicture(env: Env, postId: string, attachment: Attachme
   const type = attachment.content_type?.startsWith("image/") ? attachment.content_type : "image/png";
   await putBlob(env, `picture:${postId}:${attachment.id}`, new Uint8Array(await download.arrayBuffer()), type);
   return { id: attachment.id, type };
+}
+
+// saves a changed store page and clears out the pictures the change replaced
+export async function changeListing(env: Env, postId: string, old: Listing | null, listing: Listing): Promise<void> {
+  await saveListing(env, postId, listing);
+  if (old) await dropPictures(env, postId, picturesOf(old), picturesOf(listing));
 }
 
 // clears out pictures a change left behind, keeping any that are still in use
